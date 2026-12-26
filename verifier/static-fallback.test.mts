@@ -141,19 +141,17 @@ describe("f2: 深链首屏不白屏（jsdom）", () => {
       const div = window.document.createElement("div");
       window.document.body.appendChild(div);
       const root = createRoot(div);
+      // 单个 act 覆盖渲染与整条「配置 → API → 渲染」异步链，避免游离的 setState 警告
+      let got = "";
       await React.act(async () => {
         root.render(React.createElement(App));
-      });
-      // 等配置 + API 请求链完成并渲染出标题
-      const deadline = Date.now() + 12_000;
-      let got = "";
-      while (Date.now() < deadline) {
-        await React.act(async () => {
+        const deadline = Date.now() + 12_000;
+        while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 300));
-        });
-        got = window.document.body.textContent ?? "";
-        if (got.includes(expectedTitle)) break;
-      }
+          got = window.document.body.textContent ?? "";
+          if (got.includes(expectedTitle)) break;
+        }
+      });
       root.unmount();
       globalThis.fetch = realFetch;
       expect(

@@ -163,10 +163,9 @@ describe("f1: 前端运行时取配置（jsdom）", () => {
       const div = win.document.createElement("div");
       win.document.body.appendChild(div);
       const root = createRoot(div);
+      // 单个 act 覆盖渲染与「配置 → API」异步链
       await React.act(async () => {
         root.render(React.createElement(NoticeList));
-      });
-      await React.act(async () => {
         await new Promise((r) => setTimeout(r, 1200));
       });
       root.unmount();
