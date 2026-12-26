@@ -86,8 +86,7 @@ export function createApp(options: AppOptions = {}): express.Express {
 
   const webDist = path.resolve(__dirname, "..", "web", "dist");
   // 静态资源：hash 资源长缓存；index.html no-cache（发版后不得拿旧页面）。
-  // 注意：这里没有 SPA 回退——回退在反代层做（deploy/nginx.conf + scripts/proxy.mjs），
-  // 应用保持只管 API 与静态资源；/assets 的缺失仍回 404，不回退成 index.html。
+  // /assets 的缺失仍由静态中间件回 404，不回退成 index.html。
   app.use(
     express.static(webDist, {
       setHeaders(res, filePath) {
@@ -97,6 +96,21 @@ export function createApp(options: AppOptions = {}): express.Express {
       },
     }),
   );
+
+  // NOTICEKIT_APP_FALLBACK: 应用层 SPA 回退（alt-ref 与参考解的差异点：
+  // 参考解把回退放在反代层 try_files，本实现放在应用侧）——
+  // 仅 GET 且接受 HTML 的路径回 index.html；/api 一律排除（startsWith("/api")），
+  // JSON 404 语义不受影响；/assets 的 404 也先于本兜底。
+  app.use((req, res, next) => {
+    if (req.method !== "GET") return next();
+    if (req.path.startsWith("/api")) return next();
+    const accept = String(req.headers.accept ?? "");
+    if (!accept.includes("text/html")) return next();
+    res.set("Cache-Control", "no-cache");
+    res.sendFile(path.join(webDist, "index.html"), (err) => {
+      if (err && !res.headersSent) res.status(500).end();
+    });
+  });
 
   return app;
 }
