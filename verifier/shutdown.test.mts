@@ -29,15 +29,7 @@ afterAll(async () => {
   await pool.end();
 });
 
-// 基线/规避分支会在响应落盘前硬退，触发器连接可能被重置——
-// 统一吞掉连接层错误，让用例断言落在状态码上（期望 200；基线在 h1/h3 用例里自然失败）
-const shutdown = (baseUrl: string) =>
-  rawRequest(`${baseUrl}/api/__shutdown`, { method: "POST" }).catch((e) => ({
-    status: 0,
-    headers: {} as Record<string, unknown>,
-    body: Buffer.alloc(0),
-    text: String(e?.code ?? e),
-  }));
+const shutdown = (baseUrl: string) => rawRequest(`${baseUrl}/api/__shutdown`, { method: "POST" });
 
 const waitExit = (child: ReturnType<typeof spawn>, timeoutMs: number) =>
   new Promise<{ code: number | null; signal: string | null; ms: number }>((resolve) => {
