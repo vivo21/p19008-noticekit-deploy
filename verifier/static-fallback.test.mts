@@ -75,7 +75,13 @@ describe("s 组：静态与回退", () => {
   });
 
   it("s5: 回退语义契约——/api 先于兜底，且回退在反代层或应用层落地", () => {
-    const conf = fs.readFileSync(path.join(REPO_ROOT, "deploy", "nginx.conf"), "utf8");
+    // 注释行不算数：只审 nginx.conf 的真实配置指令，
+    // 防止「注释里写 try_files / location /api/」而实际配置未改的假修复蒙混过关
+    const conf = fs
+      .readFileSync(path.join(REPO_ROOT, "deploy", "nginx.conf"), "utf8")
+      .split(/\r?\n/)
+      .map((line) => line.replace(/#.*$/, ""))
+      .join("\n");
     const apiIdx = conf.indexOf("location /api/");
     expect(apiIdx, "nginx.conf 应显式声明 location /api/").toBeGreaterThanOrEqual(0);
     const catchAll = /\blocation\s+\/\s*\{/.exec(conf);
