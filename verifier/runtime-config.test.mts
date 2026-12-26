@@ -138,8 +138,6 @@ describe("f1: 前端运行时取配置（jsdom）", () => {
     const { createRoot } = await import("react-dom/client");
     const React = (await import("react")) as typeof import("react");
     const { NoticeList } = await import("../web/src/pages/NoticeList.tsx");
-    const { clearCachedConfig } = await import("../web/src/runtimeConfig.ts");
-    clearCachedConfig();
 
     // jsdom 下 React 18 的调度宏任务不可靠，用 act 同步冲刷渲染与副作用
     (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
