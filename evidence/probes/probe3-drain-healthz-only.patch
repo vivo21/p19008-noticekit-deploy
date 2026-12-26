@@ -1,0 +1,13 @@
+diff --git a/server/src/app.ts b/server/src/app.ts
+index f5e0ff3..1c9b043 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -35,7 +35,7 @@ export function createApp(options: AppOptions = {}): express.Express {
+   // 在途请求已越过本守卫，继续完整处理；响应结束后计数减一，
+   // 若此时已无任何在途请求则通知进程入口收尾。
+   app.use((req, res, next) => {
+-    if (options.isStopping?.()) {
++    if (options.isStopping?.() && req.path === "/api/healthz") {
+       res.status(503).json({ error: "stopping" });
+       return;
+     }

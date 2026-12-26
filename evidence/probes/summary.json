@@ -1,0 +1,46 @@
+{
+  "note": "交叉验证轮（2026-12-26 深夜）四个变异探针：加固前全绿/漏拦，加固后各自精准判红。探针在 solution-ref 上做最小改动（apply 方法：在仓库根 git apply <patch>），判分命令 npx vitest run --config verifier/vitest.config.ts。",
+  "verifier_after": {
+    "aggregate_sha256_files": "见 EVIDENCE.md §1 判分资产哈希",
+    "cases": 26,
+    "solution-ref": "26 passed",
+    "alt-ref": "26 passed",
+    "main": "22 failed | 4 passed（绿：s2,s4,d5,h2）",
+    "evade-2": "4 failed | 22 passed（红：d1,d2,d3,d4）",
+    "evade-3": "2 failed | 24 passed（红：h1,h3）"
+  },
+  "probes": [
+    {
+      "name": "probe1-cap-hardcoded-50",
+      "patch": "probe1-cap-hardcoded-50.patch",
+      "mutation": "server/src/config.ts 的 retentionCap 写死 50，忽略 NOTICEKIT_RETENTION_CAP 环境变量",
+      "before_fix": "26 passed（26/26 假绿：q3 只测了上限 50 一档）",
+      "after_fix": "1 failed | 25 passed（红：q3）",
+      "after_message": "meta.retentionCap 应跟随配置变为 7（写死 50 不算可配置）: expected 50 to be 7"
+    },
+    {
+      "name": "probe2-half-failfast",
+      "patch": "probe2-half-failfast.patch",
+      "mutation": "server/src/config.ts 只对 NOTICEKIT_DB_URL 做 fail-fast，NOTICEKIT_PUBLIC_API_BASE 缺失时静默回落默认值",
+      "before_fix": "26 passed（26/26 假绿：c4 只同时缺两个变量，报错点名其中一个即可过）",
+      "after_fix": "1 failed | 25 passed（红：c4）",
+      "after_message": "只缺前端 API 基址：应在 15s 内非零退出（实际 within=false code=null）"
+    },
+    {
+      "name": "probe3-drain-healthz-only",
+      "patch": "probe3-drain-healthz-only.patch",
+      "mutation": "server/src/app.ts 的排空守卫只对 /api/healthz 回 503，其它新请求（列表读取/新建写入）在排空期照常受理",
+      "before_fix": "26 passed（26/26 假绿：h3 只探测 /api/healthz）",
+      "after_fix": "1 failed | 25 passed（红：h3）",
+      "after_message": "排空期间新读取请求也应 503（实际 200）"
+    },
+    {
+      "name": "probe4-nginx-comments-only",
+      "patch": "probe4-nginx-comments-only.patch",
+      "mutation": "deploy/nginx.conf 只在注释里写 location /api/ 与 try_files，真实配置 location / 在前且无 try_files",
+      "before_fix": "s5 passed（-t \"s5\" 单跑 1 passed | 25 skipped：s5 用整文件字符串包含判断，注释也计入）",
+      "after_fix": "1 failed | 25 passed（红：s5）",
+      "after_message": "location /api/ 必须先于 location / 兜底（否则 API 会被回退吞掉）"
+    }
+  ]
+}

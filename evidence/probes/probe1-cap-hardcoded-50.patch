@@ -1,0 +1,13 @@
+diff --git a/server/src/config.ts b/server/src/config.ts
+index ec9e8a7..648370c 100644
+--- a/server/src/config.ts
++++ b/server/src/config.ts
+@@ -33,7 +33,7 @@ function readConfig(): NoticekitConfig {
+     dbUrl: requireEnv("NOTICEKIT_DB_URL"),
+     publicApiBase: requireEnv("NOTICEKIT_PUBLIC_API_BASE"),
+     port: Number(process.env.NOTICEKIT_PORT ?? 8144),
+-    retentionCap: Number(process.env.NOTICEKIT_RETENTION_CAP ?? 500),
++    retentionCap: 50,
+     version: "noticekit@1.0.0",
+     testHooks: process.env.NOTICEKIT_TEST_HOOKS === "1",
+   };

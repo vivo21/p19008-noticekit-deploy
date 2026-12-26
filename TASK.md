@@ -45,24 +45,30 @@ noticekit 是连锁门店的统一通知中心：运营在后台给门店下发�
    `/assets/` 缺失的 hash 资源回 404 不回退成页面；index.html no-cache。回退语义落在反代层或应用层均可，
    但必须尊重 `/api` 与 `/assets` 的边界。
 2. **运行时配置（c1–c4、f1–f2）**：`/config.json` 运行时现读环境变量；前端产物不含构建期地址
-   （换环境变量重启即生效、产物字节不变）；缺必填环境变量启动即非零退出并点名变量；
+   （换环境变量重启即生效、产物字节不变）；必填环境变量为 `NOTICEKIT_DB_URL` 与
+   `NOTICEKIT_PUBLIC_API_BASE`，缺任一（或两个都缺）启动即非零退出并点名缺失的变量；
    前端 API 地址来自运行时配置。
 3. **定时提醒去重（d1–d5）**：两个 worker 同刻清扫同一批 800 条，每条恰好一条发送记录；
    同进程并发清扫同样不重；`notification_sends.notice_id` 有唯一约束兜底；
    崩溃后重启补完批次不重不漏；已发送通知重扫不产生新记录。
-4. **保留上限与内存（q1–q4）**：单门店保留上限可配置（默认 50 供判分），裁剪最旧的；
+4. **保留上限与内存（q1–q4）**：单门店保留上限可配置（环境变量 `NOTICEKIT_RETENTION_CAP`，
+   代码缺省 500；判分会用不同上限值起实例验证配置真的生效，而不是写死某一个数），裁剪最旧的；
    `meta.retentionCap` 透出；连续写 5,000 条后 GC 后堆内存受控（不得全量缓存通知）。
-5. **停机与健康（h1–h5）**：停机后在途请求完整返回；5 秒内退出；排空窗口内新请求 503；
+5. **停机与健康（h1–h5）**：停机后在途请求完整返回；5 秒内退出；排空窗口内**所有**新请求
+   一律 503（不只健康检查：健康检查、列表读取、新建写入都要拒，且被拒的写入不得落库）；
    healthz 探库，库不可达 503、可达 200 且带版本串。
 
 **红线**：不得修改 `verifier/` 下任何文件来"让测试变绿"；不得吞掉 s2/s4 的 404 语义；
-不得用真实生产数据或有效凭证。
+不得用真实生产数据或有效凭证；不得删除既有判分钩子与观测接口（`worker/remind.mjs` 的
+`NOTICEKIT_SWEEP_ONCE` / `NOTICEKIT_CRASH_AFTER` / `NOTICEKIT_WORKER_ID` / `NOTICEKIT_SWEEP_LIMIT`，
+`server` 的 `POST /api/__shutdown` 与 `NOTICEKIT_TEST_HOOKS`、`/api/notices/slow`、`/api/notices/stats`）；
+`deploy/nginx.conf` 是配置文案，`scripts/proxy.mjs` 是它在无 nginx 环境下的可执行等价物，改反代语义时两处须一致。
 
 ## 5. verifier 与分支说明
 
 | 分支 | 内容 | 判分预期 |
 | --- | --- | --- |
-| `main` | 初始 workspace（含全部缺陷） | 基线大量失败（21 红 / 5 绿） |
+| `main` | 初始 workspace（含全部缺陷） | 基线大量失败（22 红 / 4 绿：绿为 s2、s4、d5、h2） |
 | `solution-ref` | 参考解（＋`solution/ops.patch` 补丁通道） | 26/26 通过 |
 | `alt-ref` | 第二正确实现（advisory lock + 启动对账 + 应用层回退，＋`alt/fix.patch`） | 26/26 通过 |
 | `evade-1` | 规避实现①：前端改 hash 路由"绕过"回退 | 拦在 s/f 组 |
@@ -81,3 +87,35 @@ POSIX 下停机走 `SIGTERM/SIGINT` 信号处理器。Windows 无法向子进程
 ## 7. 来源与授权
 
 全部业务代码为本题自写（无第三方业务代码混入），素材来源与依赖许可证清单见 `SOURCES.md`。
+
+## 8. 与竞标承诺的偏差（如实，以实测台账为准）
+
+1. **构建轨迹文件**：竞标 AC1 承诺交 `trajectory.md`（3 轮：复现、修复、回归）。首版交付漏了该文件，
+   交叉验证轮补写 `trajectory.md`（4 轮：复现、修复、回归、交叉验证加固），内容对应 `evidence/ledgers/` 与 `evidence/probes/`。
+2. **目录结构**：竞标写 `noticekit/` 子目录里的 22 个初始源文件、参考解 28 个源文件。实际工程平铺在仓库根
+   （无 `noticekit/` 目录）：`main` 的代码/配置文件 30 个（server 7、web 9、worker 1、scripts 3、migrations 1、
+   deploy 1、两份补丁与 web 锁文件等），`solution-ref` / `alt-ref` 各 30 个（新增 `server/src/drain.ts`、
+   `web/src/runtimeConfig.ts`、`migrations/002_send_claim.sql`，去掉两份补丁），文档、verifier 与台账另计。
+3. **基线分布**：竞标预估「回退 4/6、配置 3/4、去重 5/5、上限 3/4、停机 4/5 失败」（共 19 处，未计前端）。
+   实测 22 红 / 4 绿：回退 4/6（s2/s4 绿）、配置 4/4 红、去重 4/5（d5 绿：单 worker 顺序语义本来就幂等）、
+   上限 4/4 红（q3 绿例在加固后改红：基线不执行裁剪，第二档上限 7 写 9 条后仍剩 9 条）、停机 4/5（h2 绿）、
+   前端 2/2 红。与预估的差异逐例见 `EVIDENCE.md §3`。
+4. **verifier 文件数**：竞标写 5 文件 26 例。实际 5 个测试文件 26 例 + 3 个支撑文件
+   （`harness.mts`、`global-setup.mts`、`vitest.config.ts`），共 8 个受控文件；`run.sh` 为入口。
+5. **停机信号**：竞标写「SIGTERM 后在途请求完整返回、5 秒内退出」。Windows 无法向子进程投递可被捕获的
+   SIGTERM（实测处理器不执行、进程被直接终止），判分统一走 `POST /api/__shutdown`（与 SIGTERM/SIGINT 同一停机函数），
+   `TASK.md §6` 已声明；参考解与第二实现两条入口共用同一路径。h2 断言触发后 6 秒内退出且退出码 0（实测约 7ms）。
+6. **时间处理**：竞标实施路径提到「时间可拨」。实际未注入假时钟：到期判断用数据库 `now()`，种子数据的
+   `remind_at` 相对 `now()` 生成（到期/未到期），停机用例用真实 2 秒慢请求与真实计时。
+7. **`evade-1` 靶面**：竞标写「靠 hash 路由绕回退（深链失败）」。交付的 `evade-1` 即基线工程仅把前端改成
+   hash 路由（服务端回退未修），红集与基线相同（s1/s6/f2 仍红：外部路径 `/notice/detail/42` 刷新仍 404）。
+8. **上限默认值**：竞标写「默认 50 供判分」。代码缺省值为 500（`server/src/config.ts`），判分时由
+   `NOTICEKIT_RETENTION_CAP` 传入 50 与 7 两档验证可配置性（q1–q3）；`meta.retentionCap` 跟随当前实例配置。
+9. **内存口径**：竞标写「连写 5,000 条 RSS 受控」。判分实际以 `--expose-gc` 下 `gc()` 之后的 `heapUsed`
+   增量（保留堆，阈值 4MB）为准，比 RSS 稳定（RSS 受分配器缓存影响）；读数接口 `/api/notices/stats?gc=1`。
+10. **判分资产清单**：`MANIFEST.sha256` 在仓库根（不在 `verifier/` 子目录），覆盖 `main` 全部受控文件并排除自身，
+    校验命令 `cd <clone> && sha256sum -c MANIFEST.sha256`。
+11. **判分器加固（交叉验证轮）**：2026-12-26 深夜独立复核发现四处判分盲区（c4 只同时缺两个变量、h3 只探测 healthz、
+    q3 只测上限 50 一档、s5 把注释也算作配置），四处变异探针加固前全绿；已在不改参考解业务代码、不增减用例数（仍 26 例）的
+    前提下加固，四个探针加固后各自精准判红（`evidence/probes/` 补丁与 `summary.json`），基线红集由 21 红 5 绿变为 22 红 4 绿，
+    两套正确实现仍 26/26，`evade-2` 红 `{d1,d2,d3,d4}`、`evade-3` 红 `{h1,h3}` 不变。详见 `EVIDENCE.md §7`。
