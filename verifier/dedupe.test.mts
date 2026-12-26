@@ -41,6 +41,12 @@ describe("d 组：定时提醒去重", () => {
       expect(r1.code, `worker a 应正常退出：${r1.out.slice(-200)}`).toBe(0);
       expect(r2.code, `worker b 应正常退出：${r2.out.slice(-200)}`).toBe(0);
       const stats = await sendStats(pool, sid);
+      // 实测值落日志：双 worker 各自清扫量 + 发送记录总数（EVIDENCE.md 引用）
+      const sweptA = /swept=(\d+)/.exec(r1.out)?.[1] ?? "?";
+      const sweptB = /swept=(\d+)/.exec(r2.out)?.[1] ?? "?";
+      console.log(
+        `[d1] workerA swept=${sweptA} workerB swept=${sweptB} 发送记录 rows=${stats.rows} distinct=${stats.distinct}（期望均 800）`,
+      );
       expect(
         stats.rows,
         `800 条到期通知应恰好 800 条发送记录（实际 ${stats.rows}，重复发送 ${stats.rows - 800} 条——` +
