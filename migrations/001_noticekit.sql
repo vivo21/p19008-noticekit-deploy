@@ -15,8 +15,8 @@ CREATE TABLE IF NOT EXISTS templates (
 
 CREATE TABLE IF NOT EXISTS notices (
     id          serial PRIMARY KEY,
-    store_id    int  NOT NULL REFERENCES stores(id),
-    template_id int  REFERENCES templates(id),
+    store_id    int  NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+    template_id int  REFERENCES templates(id) ON DELETE SET NULL,
     title       text NOT NULL,
     content     text NOT NULL,
     status      text NOT NULL DEFAULT 'pending',
@@ -35,7 +35,7 @@ CREATE INDEX IF NOT EXISTS idx_notices_due
 -- 并发清扫会对同一通知落多条发送记录（修复方案会补唯一索引）。
 CREATE TABLE IF NOT EXISTS notification_sends (
     id        bigserial PRIMARY KEY,
-    notice_id int  NOT NULL REFERENCES notices(id),
+    notice_id int  NOT NULL REFERENCES notices(id) ON DELETE CASCADE,
     worker    text NOT NULL,
     sent_at   timestamptz NOT NULL DEFAULT now()
 );

@@ -235,15 +235,9 @@ export async function createProbeStore(pool: pg.Pool, name: string, dueCount: nu
 
 export async function cleanupProbeStore(pool: pg.Pool, nameOrId: string | number): Promise<void> {
   const cond = typeof nameOrId === "number" ? "id = $1" : "name = $1";
-  const found = await pool.query(`SELECT id FROM stores WHERE ${cond}`, [nameOrId]);
-  for (const row of found.rows) {
-    await pool.query(
-      `DELETE FROM notification_sends WHERE notice_id IN (SELECT id FROM notices WHERE store_id = $1)`,
-      [row.id],
-    );
-    await pool.query(`DELETE FROM notices WHERE store_id = $1`, [row.id]);
-    await pool.query(`DELETE FROM stores WHERE id = $1`, [row.id]);
-  }
+  // 子表外键带 ON DELETE CASCADE（见 migrations/001），单语句原子清理，
+  // 避免大批次并发清扫下分步 DELETE 与在途写入的时序竞态
+  await pool.query(`DELETE FROM stores WHERE ${cond}`, [nameOrId]);
 }
 
 /** 发送记录计数（按门店） */
