@@ -3,7 +3,7 @@
  *
  * h1 触发停机后在途慢请求必须完整返回（不得被硬切）
  * h2 停机触发后 5 秒内进程退出
- * h3 排空窗口内新请求 /api/healthz → 503（stopping）
+ * h3 排空窗口内新请求一律 503（healthz、列表读取与新建写入三类都查，且写入不得落库）
  * h4 数据库不可达时 /api/healthz → 503（不得只看端口）
  * h5 数据库可达时 /api/healthz → 200 且带版本串
  *
@@ -77,7 +77,7 @@ describe("h 组：优雅停机与健康检查", () => {
     if (s.child.exitCode === null) s.child.kill("SIGKILL");
   }, 30_000);
 
-  it("h3: 排空窗口内新请求 /api/healthz → 503", async () => {
+  it("h3: 排空窗口内新请求 503（healthz / 列表读取 / 新建写入）", async () => {
     const s = await startServer();
     try {
       const slowPromise = rawRequest(`${s.baseUrl}/api/notices/slow?ms=2000`, { timeoutMs: 10_000 });
@@ -94,6 +94,26 @@ describe("h 组：优雅停机与健康检查", () => {
         probe.status,
         `排空期间新请求应 503（实际 ${probe.status}${probe.status === 0 ? "，连接被拒绝/重置" : ""}）`,
       ).toBe(503);
+      // 排空守卫必须对新请求一视同仁：只让 healthz 回 503、业务接口照常收单的实现不算「停接新请求」
+      const readProbe = await rawRequest(`${s.baseUrl}/api/notices?store_id=1&page_size=1`, {
+        timeoutMs: 3_000,
+      }).catch((e) => ({ status: 0, text: String(e?.code ?? e), headers: {} }));
+      expect(
+        readProbe.status,
+        `排空期间新读取请求也应 503（实际 ${readProbe.status}${readProbe.status === 0 ? "，连接被拒绝/重置" : ""}）`,
+      ).toBe(503);
+      const writeProbe = await rawRequest(`${s.baseUrl}/api/notices`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ store_id: 1, title: "drain-probe", content: "must not be accepted during drain" }),
+        timeoutMs: 3_000,
+      }).catch((e) => ({ status: 0, text: String(e?.code ?? e), headers: {} }));
+      expect(
+        writeProbe.status,
+        `排空期间新写入请求也应 503（实际 ${writeProbe.status}${writeProbe.status === 0 ? "，连接被拒绝/重置" : ""}）`,
+      ).toBe(503);
+      const leaked = await pool.query("SELECT count(*)::int AS n FROM notices WHERE title = 'drain-probe'");
+      expect(leaked.rows[0].n, "排空期被拒的新写入不得落库").toBe(0);
       await slowPromise.catch(() => null);
     } finally {
       await s.child.kill("SIGKILL");
