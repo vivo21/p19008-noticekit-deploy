@@ -67,8 +67,10 @@ export function rawRequest(
   const { method = "GET", headers = {}, body, timeoutMs = 20000 } = opts;
   return new Promise((resolve, reject) => {
     const u = new URL(url);
+    // agent:false：每请求独立连接。停机排空期间服务端会主动断开空闲连接，
+    // 连接池里的孤儿 socket 会产生游离的 ECONNRESET，禁用池化就没有这类噪声。
     const req = http.request(
-      { host: u.hostname, port: u.port, path: u.pathname + u.search, method, headers },
+      { host: u.hostname, port: u.port, path: u.pathname + u.search, method, headers, agent: false },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (d) => chunks.push(d as Buffer));
@@ -103,7 +105,7 @@ export async function startServer(opts: {
   dbUrl?: string;
 } = {}): Promise<StartedServer> {
   const port = opts.port ?? (await freePort());
-  const child = spawn(process.execPath, ["dist/server.js"], {
+  const child = spawn(process.execPath, ["--expose-gc", "dist/server.js"], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,

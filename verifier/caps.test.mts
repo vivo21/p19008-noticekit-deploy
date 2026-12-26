@@ -20,6 +20,8 @@ import {
 const pool = db();
 let server: StartedServer;
 let sid: number;
+/** q1/q2 记录 POST 返回的真实 id（serial id 是全库共享序列，不能硬编码 1..60） */
+const insertedIds: number[] = [];
 
 beforeAll(async () => {
   server = await startServer({ retentionCap: 50 });
@@ -41,10 +43,14 @@ const postNotice = (title: string, content: string) =>
 
 describe("q 组：保留上限与内存", () => {
   it("q1: 写入 60 条后单门店恰好保留上限 50 条", async () => {
+    insertedIds.length = 0;
     for (let i = 1; i <= 60; i++) {
       const res = await postNotice(`cap-probe-${i}`, "q".repeat(128));
       expect(res.status, `第 ${i} 条 POST 应成功`).toBe(201);
+      const body = (await res.json()) as { id?: number };
+      if (body.id !== undefined) insertedIds.push(body.id);
     }
+    expect(insertedIds.length).toBe(60);
     const cnt = await pool.query("SELECT count(*)::int AS n FROM notices WHERE store_id = $1", [sid]);
     expect(
       cnt.rows[0].n,
@@ -58,13 +64,13 @@ describe("q 组：保留上限与内存", () => {
       [sid],
     );
     const present = new Set<number>(ids.rows.map((r) => r.id as number));
-    const oldest10 = Array.from({ length: 10 }, (_, i) => i + 1);
-    const newest50 = Array.from({ length: 50 }, (_, i) => i + 11);
+    const oldest10 = insertedIds.slice(0, 10);
+    const newest50 = insertedIds.slice(10);
     const stillThere = oldest10.filter((id) => present.has(id));
     const missing = newest50.filter((id) => !present.has(id));
     expect(
       stillThere,
-      `最旧 10 条（id ${oldest10[0]}–${oldest10[9]}）应被删除（仍存在：${stillThere.join(",") || "无"}）`,
+      `最旧 10 条（id ${oldest10.join(",")}）应被删除（仍存在：${stillThere.join(",") || "无"}）`,
     ).toEqual([]);
     expect(
       missing,
@@ -82,14 +88,16 @@ describe("q 组：保留上限与内存", () => {
     ).toBe(50);
   });
 
-  it("q4: 连续写入 5,000 条后堆内存受控", async () => {
+  it("q4: 连续写入 5,000 条后堆内存受控（GC 后保留口径）", async () => {
     const sid2 = await createProbeStore(pool, "caps-heap-probe", 0);
     try {
-      // 起一个默认配置实例，先读基线水位（预热一次 stats）
+      // 起一个默认配置实例（--expose-gc），水位口径：stats?gc=1 触发完整 GC 后的 heapUsed，
+      // 即「保留内存」——全量缓存的实现会把通知留在堆里，修复实现只留瞬时对象。
       const heapServer = await startServer({});
       try {
-        await fetch(`${heapServer.baseUrl}/api/notices/stats`);
-        const before = (await (await fetch(`${heapServer.baseUrl}/api/notices/stats`)).json()) as { heapUsed: number };
+        const statsUrl = `${heapServer.baseUrl}/api/notices/stats?gc=1`;
+        await fetch(statsUrl); // 预热
+        const before = (await (await fetch(statsUrl)).json()) as { heapUsed: number };
         for (let i = 1; i <= 5000; i++) {
           const res = await fetch(`${heapServer.baseUrl}/api/notices`, {
             method: "POST",
@@ -98,16 +106,15 @@ describe("q 组：保留上限与内存", () => {
           });
           if (res.status !== 201) throw new Error(`POST #${i} -> ${res.status}`);
         }
-        const after = (await (await fetch(`${heapServer.baseUrl}/api/notices/stats`)).json()) as { heapUsed: number };
+        const after = (await (await fetch(statsUrl)).json()) as { heapUsed: number };
         const deltaMb = (after.heapUsed - before.heapUsed) / (1024 * 1024);
         expect(
           deltaMb,
-          `写入 5,000 条（每条 2KB）后堆增长应 < 8MB（实际 ${deltaMb.toFixed(1)}MB）——` +
+          `写入 5,000 条（每条 2KB）后保留堆增长应 < 4MB（实际 ${deltaMb.toFixed(1)}MB）——` +
             "超过说明通知被堆在进程内存（全量缓存）",
-        ).toBeLessThan(8);
+        ).toBeLessThan(4);
       } finally {
         await heapServer.stop();
-        await cleanupProbeStore(pool, "caps-heap-probe");
       }
     } finally {
       await cleanupProbeStore(pool, "caps-heap-probe");

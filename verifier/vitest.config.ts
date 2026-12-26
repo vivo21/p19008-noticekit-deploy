@@ -20,6 +20,10 @@ export default defineConfig({
       "react-dom": path.join(WEB_MODULES, "react-dom"),
     },
   },
+  esbuild: {
+    // web/src 的 tsx 无 React 默认导入（Vite 自动运行时），判分内渲染走同一转换
+    jsx: "automatic",
+  },
   define: {
     __API_BASE__: JSON.stringify("http://127.0.0.1:8144"),
   },

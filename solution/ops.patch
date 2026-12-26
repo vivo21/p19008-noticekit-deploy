@@ -1,0 +1,767 @@
+diff --git a/deploy/nginx.conf b/deploy/nginx.conf
+index 18730c5..2f46f2c 100644
+--- a/deploy/nginx.conf
++++ b/deploy/nginx.conf
+@@ -1,25 +1,44 @@
+-# 门店通知中心反代配置（基线，有缺陷）。
++# 门店通知中心反代配置（参考解，修复后）。
+ #
+-# scripts/proxy.mjs 按本文件的语义复现（无 nginx 环境下判分用）：
+-#   location /api/  → 透传应用
+-#   location /      → 透传应用
++# scripts/proxy.mjs 按本文件的语义复现（无 nginx 环境下判分用）。
+ #
+-# 缺陷：location / 直接全量透传给应用，而应用侧也没有 SPA 回退——
+-#       /notice/detail/42 这类深链直接刷新会 404；index.html 也没有 no-cache，
+-#       发版后用户可能拿到旧页面（对应 TASK.md 症状 1）。
++# 修复点（对应 TASK.md 症状 1）：
++#   1. location /api/ 与 = /config.json 先匹配、反代应用——回退永不吞 API 与运行时配置；
++#   2. /assets/ 只回真实存在的 hash 资源，缺失回 404（不回退成 index.html）；
++#   3. location / 使用 try_files 回退：文件存在给文件，否则回 index.html——深链刷新 200；
++#   4. index.html no-cache（发版后不得拿旧页面），hash 资源长缓存 immutable。
+ 
+ server {
+     listen 80;
+     server_name notice.local;
+ 
++    root /srv/noticekit/web/dist;
++    index index.html;
++
+     location /api/ {
+         proxy_pass http://127.0.0.1:8144;
+         proxy_set_header Host $host;
+         proxy_set_header X-Forwarded-For $remote_addr;
+     }
+ 
+-    location / {
++    # 运行时配置：由应用现读环境变量生成，绝不缓存
++    location = /config.json {
+         proxy_pass http://127.0.0.1:8144;
+-        proxy_set_header Host $host;
++        add_header Cache-Control "no-cache";
++    }
++
++    location /assets/ {
++        try_files $uri =404;
++        expires 1y;
++        add_header Cache-Control "public, immutable";
++    }
++
++    location = /index.html {
++        add_header Cache-Control "no-cache";
++    }
++
++    location / {
++        try_files $uri /index.html;
++        add_header Cache-Control "no-cache";
+     }
+ }
+diff --git a/migrations/002_send_claim.sql b/migrations/002_send_claim.sql
+new file mode 100644
+index 0000000..12f4cbf
+--- /dev/null
++++ b/migrations/002_send_claim.sql
+@@ -0,0 +1,4 @@
++-- 参考解迁移：发送记录唯一约束（幂等）。
++-- 同一通知至多一条发送记录——并发清扫以「插得进去」作为抢占依据（ON CONFLICT DO NOTHING）。
++CREATE UNIQUE INDEX IF NOT EXISTS uq_notification_sends_notice
++    ON notification_sends (notice_id);
+diff --git a/scripts/proxy.mjs b/scripts/proxy.mjs
+index e68ee26..adc050f 100644
+--- a/scripts/proxy.mjs
++++ b/scripts/proxy.mjs
+@@ -1,41 +1,111 @@
+ #!/usr/bin/env node
+ /**
+- * 以等价语义复现 deploy/nginx.conf（本机与判分环境均无 nginx / docker，映射关系见 conf 注释）。
++ * 以等价语义复现 deploy/nginx.conf（参考解版）。
+  *
+- * 基线版：与 nginx.conf 的「location / 全量透传」一致——
+- * 所有请求原样转发给应用，无静态分流、无 SPA 回退、无缓存头处理。
+- * 深链 404 由应用侧无回退导致，本代理不改变这一行为。
++ * 修复点（与 nginx.conf 一一对应，注释里的「语义 #n」即 conf 里的修复点）：
++ *   #1 /api/* 与 /config.json 反代到应用（运行时配置由应用现读环境变量）
++ *   #2 /assets/* 只回真实文件，缺失回 404（不回退成 index.html）
++ *   #3 其余 GET：文件存在给文件，否则回 index.html（SPA 回退，深链刷新 200）
++ *   #4 index.html no-cache；hash 资源 immutable 长缓存
+  *
+  * 环境变量：
+  *   NOTICEKIT_UPSTREAM_PORT  应用端口（默认 8144）
+  *   NOTICEKIT_PROXY_PORT     代理监听端口（默认 8143）
++ *   NOTICEKIT_WEB_DIST       静态产物目录（默认 <repo>/web/dist）
+  */
+ import http from "node:http";
++import fs from "node:fs";
++import path from "node:path";
+ 
+ const UPSTREAM_PORT = Number(process.env.NOTICEKIT_UPSTREAM_PORT ?? 8144);
+ const PORT = Number(process.env.NOTICEKIT_PROXY_PORT ?? 8143);
++const WEB_DIST = process.env.NOTICEKIT_WEB_DIST || path.resolve(process.cwd(), "web", "dist");
++
++const MIME = {
++  ".html": "text/html; charset=utf-8",
++  ".js": "text/javascript; charset=utf-8",
++  ".css": "text/css; charset=utf-8",
++  ".json": "application/json; charset=utf-8",
++  ".svg": "image/svg+xml",
++  ".png": "image/png",
++  ".ico": "image/x-icon",
++  ".map": "application/json",
++  ".woff2": "font/woff2",
++};
++
++function serveFile(res, filePath, cacheControl) {
++  const ext = path.extname(filePath).toLowerCase();
++  const body = fs.readFileSync(filePath);
++  res.writeHead(200, {
++    "content-type": MIME[ext] ?? "application/octet-stream",
++    "cache-control": cacheControl,
++  });
++  res.end(body);
++}
++
++function proxyToUpstream(req, res) {
++  const proxied = http.request(
++    {
++      host: "127.0.0.1",
++      port: UPSTREAM_PORT,
++      path: req.url,
++      method: req.method,
++      headers: { ...req.headers, host: `127.0.0.1:${UPSTREAM_PORT}` },
++    },
++    (ur) => {
++      res.writeHead(ur.statusCode ?? 502, ur.headers);
++      ur.pipe(res);
++    },
++  );
++  proxied.on("error", () => {
++    if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
++    res.end("bad gateway");
++  });
++  req.pipe(proxied);
++}
+ 
+ http
+   .createServer((req, res) => {
+-    const proxied = http.request(
+-      {
+-        host: "127.0.0.1",
+-        port: UPSTREAM_PORT,
+-        path: req.url,
+-        method: req.method,
+-        headers: { ...req.headers, host: `127.0.0.1:${UPSTREAM_PORT}` },
+-      },
+-      (ur) => {
+-        res.writeHead(ur.statusCode ?? 502, ur.headers);
+-        ur.pipe(res);
+-      },
+-    );
+-    proxied.on("error", () => {
+-      if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
+-      res.end("bad gateway");
+-    });
+-    req.pipe(proxied);
++    const url = new URL(req.url ?? "/", "http://localhost");
++    const pathname = decodeURIComponent(url.pathname);
++
++    // 语义 #1：API 与运行时配置一律反代
++    if (pathname === "/config.json" || pathname.startsWith("/api/")) {
++      proxyToUpstream(req, res);
++      return;
++    }
++
++    if (req.method !== "GET" && req.method !== "HEAD") {
++      res.writeHead(405, { "content-type": "application/json" });
++      res.end(JSON.stringify({ error: "method not allowed" }));
++      return;
++    }
++
++    // 语义 #2：/assets/ 只回真实文件，缺失 404
++    if (pathname.startsWith("/assets/")) {
++      const filePath = path.join(WEB_DIST, pathname);
++      if (!filePath.startsWith(WEB_DIST) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
++        res.writeHead(404, { "content-type": "text/plain" });
++        res.end("not found");
++        return;
++      }
++      serveFile(res, filePath, "public, immutable, max-age=31536000");
++      return;
++    }
++
++    // 语义 #3 + #4：其余 GET——文件存在给文件，否则回 index.html；index no-cache
++    const candidate = pathname === "/" ? "/index.html" : pathname;
++    const filePath = path.join(WEB_DIST, candidate);
++    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
++      if (candidate === "/index.html") {
++        serveFile(res, filePath, "no-cache");
++      } else {
++        serveFile(res, filePath, "no-cache");
++      }
++      return;
++    }
++    serveFile(res, path.join(WEB_DIST, "index.html"), "no-cache");
+   })
+   .listen(PORT, () => {
+-    console.log(`[proxy] ${PORT} -> ${UPSTREAM_PORT} (passthrough, baseline)`);
++    console.log(`[proxy] ${PORT} -> ${UPSTREAM_PORT} (static + try_files fallback, solution)`);
+   });
+diff --git a/server/src/app.ts b/server/src/app.ts
+index 4a58c67..f5e0ff3 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -3,33 +3,63 @@ import path from "node:path";
+ import { pool } from "./db";
+ import { noticesRouter } from "./routes/notices";
+ import { config } from "./config";
++import type { DrainTracker } from "./drain";
+ 
+ /**
+- * Express 应用装配。
++ * Express 应用装配（参考解）。
+  *
+- * 基线缺陷 1（无 SPA 回退）：静态资源之外的一切 GET 都落到 Express 默认 404——
+- * 深链 /notice/detail/42 直接刷新就是 404（对应 TASK.md 症状 1）。
+- * 基线缺陷 2（配置烤进产物）：/config.json 来自 web/dist 里的构建期静态文件，
+- * 不是服务端现读环境变量生成的（对应 TASK.md 症状 2 的前端一半）。
+- * 基线缺陷 3（健康检查失真）：/api/healthz 只证明端口活着，不探库、无版本号
+- * （对应 TASK.md 症状 5 的健康一半）。
++ * 修复点：
++ * 1. 健康检查探库并带版本串：SELECT 1 通过 → 200 {ok,db:"up",version}；
++ *    库不可达 → 503 {ok:false,db:"down"}（对应 TASK.md 症状 5 的健康一半）。
++ * 2. /config.json 由服务端现读环境变量动态生成（对应症状 2 的前端一半），
++ *    构建产物里不再有烤死的配置文件。
++ * 3. 排空守卫：停机开始后新请求一律 503（监听口保持打开，不是拒连）；
++ *    在途请求继续完整处理；在途响应落盘后通知 onSettled，由进程入口关闭监听退出。
+  */
+ export interface AppOptions {
+   /** 停机实现由进程入口注入；判分环境经内部触发器调用同一函数（见 TASK.md §7） */
+   onShutdown?: () => void;
++  /** 进程入口注入的「是否正在排空」查询；守卫与在途响应收尾共用 */
++  isStopping?: () => boolean;
++  /** 在途请求计数器（drain.ts），判分 h1/h3 的排空窗口依赖它 */
++  tracker?: DrainTracker;
++  /** 停机开始后最后一个在途请求落盘时回调 */
++  onSettled?: () => void;
+ }
+ 
+ export function createApp(options: AppOptions = {}): express.Express {
+   const app = express();
+   app.use(express.json());
+ 
+-  // 缺陷：健康检查只看端口，数据库挂了照样 200，也不带版本号
+-  app.get("/api/healthz", (_req, res) => {
+-    res.json({ ok: true });
++  // 排空守卫（必须是链上第一个）：停机开始后新请求 503；
++  // 在途请求已越过本守卫，继续完整处理；响应结束后计数减一，
++  // 若此时已无任何在途请求则通知进程入口收尾。
++  app.use((req, res, next) => {
++    if (options.isStopping?.()) {
++      res.status(503).json({ error: "stopping" });
++      return;
++    }
++    options.tracker?.enter();
++    res.on("finish", () => {
++      options.tracker?.exit();
++      if (options.isStopping?.() && (options.tracker?.isIdle() ?? true)) {
++        options.onSettled?.();
++      }
++    });
++    next();
++  });
++
++  // 健康检查：探库 + 版本串
++  app.get("/api/healthz", async (_req, res) => {
++    try {
++      await pool.query("SELECT 1");
++      res.json({ ok: true, db: "up", version: config.version });
++    } catch {
++      res.status(503).json({ ok: false, db: "down", version: config.version });
++    }
+   });
+ 
+-  // 判分环境内部停机触发器：只在 NOTICEKIT_TEST_HOOKS=1 时开启，
+-  // 与 SIGTERM 走同一停机函数；先落响应再触发，保证触发方可确认。
++  // 判分环境内部停机触发器：与 SIGTERM 走同一停机函数；先落响应再触发。
+   if (config.testHooks && options.onShutdown) {
+     app.post("/api/__shutdown", (_req, res) => {
+       res.json({ ok: true, stopping: true });
+@@ -38,15 +68,35 @@ export function createApp(options: AppOptions = {}): express.Express {
+   }
+ 
+   app.use("/api/notices", noticesRouter);
+-  // /api 未命中路由一律回 JSON 404（这个行为是正确的，回退修复不得吞掉它）
++  // /api 未命中路由一律回 JSON 404（回退修复不得吞掉它）
+   app.use("/api", (_req, res) => {
+     res.status(404).json({ error: "no such api route" });
+   });
+ 
++  // 运行时配置端点：现读环境变量，改环境不用重新构建。
++  // 注册在静态服务之前，构建产物里也不再带烤死的 config.json。
++  app.get("/config.json", (_req, res) => {
++    res.set("Cache-Control", "no-cache");
++    res.json({
++      apiBase: config.publicApiBase,
++      retentionCap: config.retentionCap,
++      version: config.version,
++    });
++  });
++
+   const webDist = path.resolve(__dirname, "..", "web", "dist");
+-  // 缺陷：index.html 无 no-cache；hash 资源缺失时静态中间件回 404（这点是好的，
+-  // 回退修复不得把 /assets 的缺失也回退成 index.html）；没有 SPA 回退。
+-  app.use(express.static(webDist));
++  // 静态资源：hash 资源长缓存；index.html no-cache（发版后不得拿旧页面）。
++  // 注意：这里没有 SPA 回退——回退在反代层做（deploy/nginx.conf + scripts/proxy.mjs），
++  // 应用保持只管 API 与静态资源；/assets 的缺失仍回 404，不回退成 index.html。
++  app.use(
++    express.static(webDist, {
++      setHeaders(res, filePath) {
++        if (filePath.endsWith("index.html")) {
++          res.set("Cache-Control", "no-cache");
++        }
++      },
++    }),
++  );
+ 
+   return app;
+ }
+diff --git a/server/src/config.ts b/server/src/config.ts
+index 7fd7db3..ec9e8a7 100644
+--- a/server/src/config.ts
++++ b/server/src/config.ts
+@@ -1,9 +1,9 @@
+ /**
+- * 运行时配置加载。
++ * 运行时配置加载（参考解）。
+  *
+- * 基线缺陷：必填变量缺失时不报错，静默回落到开发默认值——
+- * 配错环境变量时进程照常监听、页面能开，用户提交查询才随机失败，
+- * 上线规范要求的 fail-fast 完全没有生效（对应 TASK.md 症状 2 的服务端一半）。
++ * 修复点（fail-fast）：NOTICEKIT_DB_URL 与 NOTICEKIT_PUBLIC_API_BASE 是必填项，
++ * 缺失时启动即以非零码退出并在 stderr 点名变量——不再静默回落开发默认值
++ * 带病运行（对应 TASK.md 症状 2 的服务端一半）。
+  */
+ export interface NoticekitConfig {
+   dbUrl: string;
+@@ -18,14 +18,21 @@ export interface NoticekitConfig {
+   testHooks: boolean;
+ }
+ 
++function requireEnv(name: string): string {
++  const value = process.env[name];
++  if (!value || !value.trim()) {
++    // fail-fast：缺配置就退出，错误信息点名变量，便于部署时排障
++    process.stderr.write(`[noticekit] missing required env: ${name}\n`);
++    process.exit(1);
++  }
++  return value;
++}
++
+ function readConfig(): NoticekitConfig {
+   return {
+-    dbUrl:
+-      process.env.NOTICEKIT_DB_URL ??
+-      "postgres://postgres:clawhunt123@127.0.0.1:5433/noticekit",
++    dbUrl: requireEnv("NOTICEKIT_DB_URL"),
++    publicApiBase: requireEnv("NOTICEKIT_PUBLIC_API_BASE"),
+     port: Number(process.env.NOTICEKIT_PORT ?? 8144),
+-    publicApiBase:
+-      process.env.NOTICEKIT_PUBLIC_API_BASE ?? "http://127.0.0.1:8144",
+     retentionCap: Number(process.env.NOTICEKIT_RETENTION_CAP ?? 500),
+     version: "noticekit@1.0.0",
+     testHooks: process.env.NOTICEKIT_TEST_HOOKS === "1",
+diff --git a/server/src/drain.ts b/server/src/drain.ts
+new file mode 100644
+index 0000000..ba6e3b4
+--- /dev/null
++++ b/server/src/drain.ts
+@@ -0,0 +1,27 @@
++/**
++ * 优雅停机的请求计数器。
++ *
++ * 排空语义：停机开始后不再接收新请求（守卫回 503），但监听口保持打开、
++ * 在途请求继续完整处理；当最后一个在途请求落盘（finish）时，
++ * 判分进程经 onSettled 得到通知，服务端此时才 server.close 并退出。
++ */
++export interface DrainTracker {
++  enter(): void;
++  exit(): void;
++  isIdle(): boolean;
++}
++
++export function createDrainTracker(): DrainTracker {
++  let active = 0;
++  return {
++    enter() {
++      active++;
++    },
++    exit() {
++      active--;
++    },
++    isIdle() {
++      return active === 0;
++    },
++  };
++}
+diff --git a/server/src/remind.ts b/server/src/remind.ts
+index b338d0d..27b3d40 100644
+--- a/server/src/remind.ts
++++ b/server/src/remind.ts
+@@ -4,10 +4,11 @@ import { pushNotice } from "./push";
+ /**
+  * 到期提醒清扫（服务端同进程版，worker/remind.mjs 是它的独立进程版）。
+  *
+- * 基线缺陷：无任何抢占与互斥——
+- * 两个 worker（或两次并发清扫）同刻触发时，同一批到期通知会被各自完整发送一遍：
+- * notification_sends 出现重复行、推送通道重复触达。发送量按 sended_at IS NULL 筛选，
+- * 单 worker 顺序执行时逻辑正确，一旦并发即重复（对应 TASK.md 症状 3）。
++ * 修复点（参考解：落库抢占）：发送记录本身作为抢占标记——
++ * INSERT ... ON CONFLICT (notice_id) DO NOTHING，插得进去的 worker 才有发送权；
++ * 迟到的并发清扫会被唯一索引挡住，不再重复发送（对应 TASK.md 症状 3）。
++ * 崩溃恢复语义：发送记录落库即视为该通知已被本 worker 认领（at-most-once），
++ * 清扫中途崩溃后重启，被认领的通知不会重复发送，未认领的照常补完（d4）。
+  */
+ export interface SweepOptions {
+   worker: string;
+@@ -34,11 +35,13 @@ export async function sweepDueOnce(opts: SweepOptions): Promise<number> {
+   );
+   let sent = 0;
+   for (const row of due.rows) {
+-    // 基线：直接插入发送记录，没有任何唯一约束兜底
+-    await pool.query(
+-      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)`,
++    // 抢占：发送记录带唯一约束，并发下只有插得进去的 worker 获得发送权
++    const claim = await pool.query(
++      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)
++       ON CONFLICT (notice_id) DO NOTHING`,
+       [row.id, opts.worker],
+     );
++    if (claim.rowCount === 0) continue; // 已被其它清扫认领
+     if (opts.crashAfterLog) {
+       // 判分钩子：落发送记录之后、置 sended_at 之前退出（模拟最典型的崩溃窗口）
+       process.exit(9);
+diff --git a/server/src/routes/notices.ts b/server/src/routes/notices.ts
+index fcf0c0b..08b3821 100644
+--- a/server/src/routes/notices.ts
++++ b/server/src/routes/notices.ts
+@@ -3,18 +3,13 @@ import { pool } from "../db";
+ import { config } from "../config";
+ 
+ /**
+- * 通知接口：列表 / 详情 / 新建 / 统计。
++ * 通知接口：列表 / 详情 / 新建 / 统计（参考解）。
+  *
+- * 基线缺陷 1（无限累积）：写入路径不做保留上限裁剪，通知只增不删；
+- * 基线缺陷 2（全量内存缓存）：每条通知与每次列表结果都被堆进进程内存数组，
+- * 长期运行 RSS 只涨不降（对应 TASK.md 症状 4）。
++ * 修复点 1（保留上限）：写入路径执行单门店保留上限——超出时删最旧
++ * （对应 TASK.md 症状 4 的累积一半）。
++ * 修复点 2（内存受控）：移除全量内存缓存，列表/写入只操作数据库，
++ * 进程堆不随通知量增长（对应症状 4 的内存一半）。
+  */
+-const memoryCache: Array<Record<string, unknown>> = [];
+-
+-export function cacheSize(): number {
+-  return memoryCache.length;
+-}
+-
+ export const noticesRouter = Router();
+ 
+ /** 列表（meta.retentionCap 把上限值透出给前端展示——但写入路径并没有执行它） */
+@@ -34,7 +29,6 @@ noticesRouter.get("/", async (req, res) => {
+       LIMIT $2 OFFSET $3`,
+     [storeId, pageSize, (page - 1) * pageSize],
+   );
+-  memoryCache.push(...rows.rows);
+   res.json({
+     data: rows.rows,
+     meta: {
+@@ -46,13 +40,16 @@ noticesRouter.get("/", async (req, res) => {
+   });
+ });
+ 
+-/** 统计（判分器用它读进程内存水位；cacheSize 仅供排障观察） */
+-noticesRouter.get("/stats", async (_req, res) => {
++/** 统计（判分器用它读进程内存水位；gc=1 且进程带 --expose-gc 时先做一次完整 GC，
++ *  让水位反映「保留」而非「瞬时垃圾」——q4 的断言口径，见 TASK.md §6） */
++noticesRouter.get("/stats", async (req, res) => {
++  if (req.query.gc === "1" && typeof (globalThis as { gc?: () => void }).gc === "function") {
++    (globalThis as { gc?: () => void }).gc!();
++  }
+   const mem = process.memoryUsage();
+   res.json({
+     heapUsed: mem.heapUsed,
+     rss: mem.rss,
+-    cacheSize: memoryCache.length,
+   });
+ });
+ 
+@@ -84,7 +81,7 @@ noticesRouter.get("/:id", async (req, res) => {
+   res.json(row.rows[0]);
+ });
+ 
+-/** 新建（基线：不做保留上限裁剪） */
++/** 新建（参考解：写入后执行单门店保留上限裁剪，超出删最旧） */
+ noticesRouter.post("/", async (req, res) => {
+   const { store_id, template_id, title, content, remind_at } = req.body ?? {};
+   if (!store_id || !title || !content) {
+@@ -98,6 +95,17 @@ noticesRouter.post("/", async (req, res) => {
+     [store_id, template_id ?? null, String(title), String(content), remind_at ?? null],
+   );
+   const notice = inserted.rows[0];
+-  memoryCache.push(notice);
++  // 保留上限：只保留最新 cap 条（created_at 同刻时按 id 取新），超出删最旧
++  await pool.query(
++    `DELETE FROM notices
++      WHERE store_id = $1
++        AND id NOT IN (
++          SELECT id FROM notices
++           WHERE store_id = $1
++           ORDER BY created_at DESC, id DESC
++           LIMIT $2
++        )`,
++    [store_id, config.retentionCap],
++  );
+   res.status(201).json(notice);
+ });
+diff --git a/server/src/server.ts b/server/src/server.ts
+index fce3cb6..a62d936 100644
+--- a/server/src/server.ts
++++ b/server/src/server.ts
+@@ -1,26 +1,53 @@
+ import { createApp } from "./app";
+ import { config } from "./config";
++import { createDrainTracker } from "./drain";
+ 
+ /**
+- * 进程入口。
++ * 进程入口（参考解）。
+  *
+- * 基线缺陷（停机即断）：收到终止信号后直接退出——
+- * 在途请求被硬切，反代与客户端看到的是连接重置；也不给排空窗口
+- * （对应 TASK.md 症状 5 的停机一半）。
++ * 修复点（优雅停机）：收到停机信号后先标记排空——监听口保持打开、
++ * 新请求由守卫回 503、在途请求继续完整处理；最后一个在途请求落盘后
++ * server.close 退出；排空超过 4.5s 强制退出兜底（h2 上限 5s 内）。
+  *
+- * 判分环境说明：Windows 无法向子进程投递可被捕获的 SIGTERM（实测：
+- * 子进程的 SIGTERM 处理器不执行，进程直接被终止），因此提供内部触发器
+- * POST /api/__shutdown（仅在 NOTICEKIT_TEST_HOOKS=1 时开启）。修复必须让
+- * 两种入口走同一条停机路径（见 TASK.md §7）。
++ * 两种入口走同一条停机路径：
++ * - POSIX：SIGTERM / SIGINT 信号处理器；
++ * - Windows 判分环境：POST /api/__shutdown（NOTICEKIT_TEST_HOOKS=1 时开启）——
++ *   Windows 无法向子进程投递可捕获的 SIGTERM（实测处理器不执行），见 TASK.md §7。
+  */
+-const server = createApp({ onShutdown: stopNow }).listen(config.port, () => {
++let stopping = false;
++let settled = false;
++
++const tracker = createDrainTracker();
++
++const server = createApp({
++  onShutdown: () => beginDrain("hook"),
++  isStopping: () => stopping,
++  tracker,
++  onSettled: () => finishDrain("in-flight settled"),
++}).listen(config.port, () => {
+   console.log(`[noticekit] listening on ${config.port}`);
+ });
+ 
+-function stopNow(): void {
+-  void server;
+-  process.exit(0);
++function beginDrain(reason: string): void {
++  if (stopping) return;
++  stopping = true;
++  console.log(`[noticekit] draining (${reason})`);
++  // 关掉空闲 keep-alive 连接；活跃连接上的在途请求继续处理
++  server.closeIdleConnections?.();
++  if (tracker.isIdle()) finishDrain("no in-flight");
++  // 兜底：排空不超过 4.5s（h2 上限 5s）
++  setTimeout(() => process.exit(0), 4500).unref();
++}
++
++function finishDrain(reason: string): void {
++  if (settled) return;
++  settled = true;
++  console.log(`[noticekit] ${reason}, closing`);
++  server.close(() => {
++    console.log("[noticekit] closed, exiting");
++    process.exit(0);
++  });
+ }
+ 
+-process.on("SIGTERM", stopNow);
+-process.on("SIGINT", stopNow);
++process.on("SIGTERM", () => beginDrain("SIGTERM"));
++process.on("SIGINT", () => beginDrain("SIGINT"));
+diff --git a/web/public/config.json b/web/public/config.json
+deleted file mode 100644
+index e50b566..0000000
+--- a/web/public/config.json
++++ /dev/null
+@@ -1,4 +0,0 @@
+-{
+-  "apiBase": "http://127.0.0.1:8144",
+-  "retentionCap": 500
+-}
+diff --git a/web/src/api.ts b/web/src/api.ts
+index 664b1f8..25d1957 100644
+--- a/web/src/api.ts
++++ b/web/src/api.ts
+@@ -1,12 +1,10 @@
+-// 缺陷：API 地址来自构建期 define 注入，换环境必须重新构建。
+-// 判分环境通过 vitest define 提供同一份缺省值（http://127.0.0.1:8144）。
+-declare const __API_BASE__: string;
+-
+-export const API_BASE: string =
+-  typeof __API_BASE__ === "string" ? __API_BASE__ : "http://127.0.0.1:8144";
++// 参考解：API 地址来自运行时配置（/config.json，服务端现读环境变量生成），
++// 构建产物里不含任何环境域名。f1 用「配置哨兵」判别：请求地址必须来自运行时配置。
++import { loadRuntimeConfig } from "./runtimeConfig";
+ 
+ export async function getJson<T>(path: string): Promise<T> {
+-  const res = await fetch(`${API_BASE}${path}`, {
++  const cfg = await loadRuntimeConfig();
++  const res = await fetch(`${cfg.apiBase}${path}`, {
+     headers: { accept: "application/json" },
+   });
+   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+diff --git a/web/src/pages/NoticeDetail.tsx b/web/src/pages/NoticeDetail.tsx
+index 4d4c2ee..65bbe7c 100644
+--- a/web/src/pages/NoticeDetail.tsx
++++ b/web/src/pages/NoticeDetail.tsx
+@@ -12,19 +12,28 @@ interface Notice {
+ }
+ 
+ /**
+- * 缺陷：加载失败时不做任何呈现——部署故障（深链 404、配置指错环境）下
+- * 用户看到的就是整页空白，既没有错误提示也没有回到列表的入口。
++ * 参考解：加载失败时给出错误提示与返回入口，不再整页空白
++ * （f2 用种子 id=42 的标题断言「深链首屏不白屏」）。
+  */
+ export function NoticeDetail({ id }: { id: number }) {
+   const [notice, setNotice] = useState<Notice | null>(null);
++  const [error, setError] = useState<string | null>(null);
+ 
+   useEffect(() => {
+     getJson<Notice>(`/api/notices/${id}`)
+       .then(setNotice)
+-      .catch(() => setNotice(null));
++      .catch((e) => setError(String(e)));
+   }, [id]);
+ 
+-  if (!notice) return null;
++  if (error) {
++    return (
++      <div>
++        <p>通知加载失败：{error}</p>
++        <a href="/notice/list">返回通知列表</a>
++      </div>
++    );
++  }
++  if (!notice) return <p>加载中…</p>;
+ 
+   return (
+     <div>
+diff --git a/web/src/runtimeConfig.ts b/web/src/runtimeConfig.ts
+new file mode 100644
+index 0000000..238e656
+--- /dev/null
++++ b/web/src/runtimeConfig.ts
+@@ -0,0 +1,33 @@
++/**
++ * 运行时配置（参考解，前端侧）。
++ *
++ * 修复点：应用启动后从同源 /config.json 读取 API 基址——
++ * 该文件由服务端现读环境变量动态生成（server/src/app.ts），
++ * 换环境只需改环境变量重启，不需要重新构建（对应 TASK.md 症状 2）。
++ */
++export interface RuntimeConfig {
++  apiBase: string;
++  retentionCap: number;
++  version: string;
++}
++
++let cached: RuntimeConfig | null = null;
++
++export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
++  if (cached) return cached;
++  const res = await fetch("/config.json");
++  if (!res.ok) throw new Error(`config unavailable: HTTP ${res.status}`);
++  const cfg = (await res.json()) as Partial<RuntimeConfig>;
++  if (!cfg.apiBase) throw new Error("config.apiBase missing");
++  cached = {
++    apiBase: cfg.apiBase,
++    retentionCap: cfg.retentionCap ?? 500,
++    version: cfg.version ?? "",
++  };
++  return cached;
++}
++
++/** 配置刷新钩子：判分前端用例（f1/f2）之间重置缓存，也供运维热刷新使用 */
++export function clearCachedConfig(): void {
++  cached = null;
++}
+diff --git a/web/vite.config.ts b/web/vite.config.ts
+index 04e7f36..e123559 100644
+--- a/web/vite.config.ts
++++ b/web/vite.config.ts
+@@ -2,18 +2,13 @@ import { defineConfig } from "vite";
+ import react from "@vitejs/plugin-react";
+ 
+ /**
+- * 基线缺陷（配置烤进产物）：__API_BASE__ 由 define 在构建期注入——
+- * 部署到哪个环境就得用哪个环境的值重新构建，否则前端打的是旧地址。
+- * 修复方向：产物里不出现任何环境域名，地址改为运行时从 /config.json 读取。
++ * 参考解：不再把 API 地址 define 进产物——
++ * 地址运行时从 /config.json 读取（web/src/runtimeConfig.ts），
++ * 换环境改环境变量重启即可，不重新构建（对应 TASK.md 症状 2）。
+  */
+ export default defineConfig({
+   root: __dirname,
+   plugins: [react()],
+-  define: {
+-    __API_BASE__: JSON.stringify(
+-      process.env.NOTICEKIT_BUILD_API_BASE ?? "http://127.0.0.1:8144",
+-    ),
+-  },
+   build: {
+     outDir: "dist",
+   },
+diff --git a/worker/remind.mjs b/worker/remind.mjs
+index 07b4b9b..aaffac2 100644
+--- a/worker/remind.mjs
++++ b/worker/remind.mjs
+@@ -1,8 +1,10 @@
+ /**
+- * 独立提醒 worker（多实例部署时每实例各起一个，或按门店分片各起一个）。
++ * 独立提醒 worker（参考解：落库抢占）。
+  *
+- * 基线缺陷：与其它 worker 无任何互斥与抢占——两个实例同刻清扫会对同一批
+- * 到期通知重复写发送记录、重复触达推送通道（对应 TASK.md 症状 3）。
++ * 修复点：发送记录带唯一约束（migrations/002），插入用
++ * INSERT ... ON CONFLICT (notice_id) DO NOTHING——两个实例同刻清扫同一批时，
++ * 只有插得进去的 worker 获得发送权，迟到者跳过，不再重复（对应 TASK.md 症状 3）。
++ * 崩溃恢复语义：记录落库即认领（at-most-once），崩溃后重启不重复已认领项。
+  *
+  * 环境变量：
+  *   NOTICEKIT_DB_URL           连接串（缺省回落本机开发库）
+@@ -48,11 +50,13 @@ async function sweepOnce() {
+   );
+   let sent = 0;
+   for (const row of due.rows) {
+-    // 基线：直接插入，无抢占
+-    await pool.query(
+-      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)`,
++    // 抢占：ON CONFLICT DO NOTHING，插不进去说明已被其它 worker 认领
++    const claim = await pool.query(
++      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)
++       ON CONFLICT (notice_id) DO NOTHING`,
+       [row.id, WORKER_ID],
+     );
++    if (claim.rowCount === 0) continue;
+     if (CRASH_AFTER === "log") {
+       // 判分钩子：落发送记录之后、置 sended_at 之前退出（模拟最典型的崩溃窗口）
+       process.exit(9);
