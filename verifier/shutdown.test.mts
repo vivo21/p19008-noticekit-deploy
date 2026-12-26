@@ -67,6 +67,8 @@ describe("h 组：优雅停机与健康检查", () => {
     const hook = await shutdown(s.baseUrl);
     expect(hook.status).toBe(200);
     const exit = await waitExit(s.child, 6_000);
+    // 实测值落日志：触发→退出耗时（EVIDENCE.md 引用）
+    console.log(`[h2] SIGTERM 触发到进程退出实测 ${exit.ms}ms（上限 5000ms）`);
     expect(
       exit.signal !== "timeout",
       `进程应在停机触发后 5s 内退出（实际 ${exit.signal === "timeout" ? "超时未退" : `${exit.ms}ms`}）`,
@@ -103,6 +105,8 @@ describe("h 组：优雅停机与健康检查", () => {
     const s = await startServer({ dbUrl: "postgres://postgres:clawhunt123@127.0.0.1:5499/noticekit" });
     try {
       const res = await rawRequest(`${s.baseUrl}/api/healthz`, { timeoutMs: 8_000 });
+      // 实测值落日志：库不可达时的状态码与响应体
+      console.log(`[h4] /api/healthz（库不可达）实测 HTTP ${res.status} body=${res.text.slice(0, 120)}`);
       expect(
         res.status,
         `库不可达时健康检查应 503（实际 ${res.status} body=${res.text.slice(0, 120)}——只看端口的健康检查是失真的）`,
@@ -117,6 +121,8 @@ describe("h 组：优雅停机与健康检查", () => {
     const s = await startServer();
     try {
       const res = await rawRequest(`${s.baseUrl}/api/healthz`, { timeoutMs: 8_000 });
+      // 实测值落日志：库可达时的状态码与响应体（版本串）
+      console.log(`[h5] /api/healthz（库可达）实测 HTTP ${res.status} body=${res.text.slice(0, 140)}`);
       expect(res.status).toBe(200);
       const body = JSON.parse(res.text) as { ok?: boolean; version?: string; db?: string };
       expect(
