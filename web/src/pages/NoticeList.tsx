@@ -45,7 +45,7 @@ export function NoticeList() {
         {rows.map((n) => (
           <li key={n.id}>
             <a
-              href={`/notice/detail/${n.id}`}
+              href={`#/notice/detail/${n.id}`}
               onClick={(e) => {
                 e.preventDefault();
                 navigate(`/notice/detail/${n.id}`);
