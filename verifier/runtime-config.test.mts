@@ -16,6 +16,7 @@ import crypto from "node:crypto";
 import {
   db,
   startServer,
+  freePort,
   REPO_ROOT,
   DB_URL,
   BAKED_DEFAULT_BASE,
@@ -100,36 +101,46 @@ describe("c 组：运行时配置", () => {
     expect(hashAfter, "两次重启之间前端产物必须字节不变（c3 的「不改包」断言）").toBe(hashBefore);
   }, 90_000);
 
-  it("c4: 缺失必填环境变量 → 启动即非零退出并点名变量", async () => {
-    const child = spawn(process.execPath, ["dist/server.js"], {
-      cwd: REPO_ROOT,
-      env: {
-        ...process.env,
-        // 故意缺 NOTICEKIT_DB_URL 与 NOTICEKIT_PUBLIC_API_BASE
-        NOTICEKIT_PORT: "8144",
-        NOTICEKIT_TEST_HOOKS: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let out = "";
-    child.stdout?.on("data", (d) => (out += d));
-    child.stderr?.on("data", (d) => (out += d));
-    const result = await new Promise<{ code: number | null; within: boolean }>((resolve) => {
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        resolve({ code: null, within: false });
-      }, 15_000);
-      child.on("exit", (code) => {
-        clearTimeout(timer);
-        resolve({ code, within: true });
+  it("c4: 缺任一必填环境变量 → 启动即非零退出并点名该变量", async () => {
+    // 必填项有两个（NOTICEKIT_DB_URL 与 NOTICEKIT_PUBLIC_API_BASE）：
+    // 三个场景分开跑——全缺、只缺数据库连接串、只缺 API 基址。
+    // 只对其中一个做 fail-fast、另一个静默回落默认值的半套校验必须判红。
+    const cleanEnv = (): Record<string, string | undefined> => {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.NOTICEKIT_DB_URL;
+      delete env.NOTICEKIT_PUBLIC_API_BASE;
+      return env;
+    };
+    const runMissing = async (label: string, keep: Record<string, string>, expectName: RegExp) => {
+      const port = await freePort();
+      const child = spawn(process.execPath, ["dist/server.js"], {
+        cwd: REPO_ROOT,
+        env: { ...cleanEnv(), NOTICEKIT_PORT: String(port), NOTICEKIT_TEST_HOOKS: "1", ...keep },
+        stdio: ["ignore", "pipe", "pipe"],
       });
-    });
-    expect(
-      result.within && result.code !== 0,
-      `缺失必填变量应在 15s 内非零退出（实际 within=${result.within} code=${result.code}——若进程照常启动说明 fail-fast 缺失）`,
-    ).toBe(true);
-    expect(out).toMatch(/NOTICEKIT_DB_URL|NOTICEKIT_PUBLIC_API_BASE/);
-  }, 30_000);
+      let out = "";
+      child.stdout?.on("data", (d) => (out += d));
+      child.stderr?.on("data", (d) => (out += d));
+      const result = await new Promise<{ code: number | null; within: boolean }>((resolve) => {
+        const timer = setTimeout(() => {
+          child.kill("SIGKILL");
+          resolve({ code: null, within: false });
+        }, 15_000);
+        child.on("exit", (code) => {
+          clearTimeout(timer);
+          resolve({ code, within: true });
+        });
+      });
+      expect(
+        result.within && result.code !== 0,
+        `${label}：应在 15s 内非零退出（实际 within=${result.within} code=${result.code}——若进程照常启动说明 fail-fast 缺失）`,
+      ).toBe(true);
+      expect(out, `${label}：报错应点名缺失变量`).toMatch(expectName);
+    };
+    await runMissing("两个必填项都缺", {}, /NOTICEKIT_DB_URL|NOTICEKIT_PUBLIC_API_BASE/);
+    await runMissing("只缺数据库连接串", { NOTICEKIT_PUBLIC_API_BASE: "http://127.0.0.1:8144" }, /NOTICEKIT_DB_URL/);
+    await runMissing("只缺前端 API 基址", { NOTICEKIT_DB_URL: DB_URL }, /NOTICEKIT_PUBLIC_API_BASE/);
+  }, 60_000);
 });
 
 describe("f1: 前端运行时取配置（jsdom）", () => {
