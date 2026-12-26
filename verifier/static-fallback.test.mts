@@ -124,9 +124,7 @@ describe("f2: 深链首屏不白屏（jsdom）", () => {
       const { createRoot } = await import("react-dom/client");
       const React = (await import("react")) as typeof import("react");
       const { App } = await import("../web/src/App.tsx");
-      const { clearCachedConfig } = await import("../web/src/runtimeConfig.ts");
-      clearCachedConfig();
-
+  
       // jsdom 下 React 18 的调度宏任务不可靠，用 act 同步冲刷渲染与副作用
       (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
