@@ -50,13 +50,11 @@ async function sweepOnce() {
   );
   let sent = 0;
   for (const row of due.rows) {
-    // 抢占：ON CONFLICT DO NOTHING，插不进去说明已被其它 worker 认领
-    const claim = await pool.query(
-      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)
-       ON CONFLICT (notice_id) DO NOTHING`,
+    // 「规避修复」v2：普通插入，仅靠外层随机错峰错开时间（无落库抢占）
+    await pool.query(
+      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)`,
       [row.id, WORKER_ID],
     );
-    if (claim.rowCount === 0) continue;
     if (CRASH_AFTER === "log") {
       // 判分钩子：落发送记录之后、置 sended_at 之前退出（模拟最典型的崩溃窗口）
       process.exit(9);
@@ -74,6 +72,7 @@ async function sweepOnce() {
 
 async function main() {
   if (ONCE) {
+    await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 400))); // 错峰（规避修复 v2）
     const sent = await sweepOnce();
     console.log(`[worker:${WORKER_ID}] once swept=${sent}`);
     await pool.end();
@@ -84,6 +83,7 @@ async function main() {
   );
   for (;;) {
     try {
+      await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 400))); // 错峰（规避修复 v2）
       const sent = await sweepOnce();
       if (sent > 0) console.log(`[worker:${WORKER_ID}] swept=${sent}`);
     } catch (e) {
