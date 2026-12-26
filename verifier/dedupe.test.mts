@@ -31,27 +31,30 @@ afterAll(async () => {
 
 describe("d 组：定时提醒去重", () => {
   it("d1: 两 worker 同刻清扫同一批 → 每条通知恰好一条发送记录", async () => {
-    const sid = await createProbeStore(pool, "d1-probe", 100);
+    // 批次 800：即便「错峰 0-400ms」这类规避实现，清扫完 800 条也要超过错峰窗口，
+    // 两个 worker 的清扫窗口必然重叠（规避实现无法靠躲时间差蒙混过关）
+    const sid = await createProbeStore(pool, "d1-probe", 800);
     try {
-      const w1 = startWorker({ once: true, storeId: sid, workerId: "d1-worker-a" });
-      const w2 = startWorker({ once: true, storeId: sid, workerId: "d1-worker-b" });
+      const w1 = startWorker({ once: true, storeId: sid, workerId: "d1-worker-a", sweepLimit: 1000 });
+      const w2 = startWorker({ once: true, storeId: sid, workerId: "d1-worker-b", sweepLimit: 1000 });
       const [r1, r2] = await Promise.all([w1.done, w2.done]);
       expect(r1.code, `worker a 应正常退出：${r1.out.slice(-200)}`).toBe(0);
       expect(r2.code, `worker b 应正常退出：${r2.out.slice(-200)}`).toBe(0);
       const stats = await sendStats(pool, sid);
       expect(
         stats.rows,
-        `100 条到期通知应恰好 100 条发送记录（实际 ${stats.rows}，重复发送 ${stats.rows - 100} 条——` +
+        `800 条到期通知应恰好 800 条发送记录（实际 ${stats.rows}，重复发送 ${stats.rows - 800} 条——` +
           `两个 worker 无抢占会各自完整发送）`,
-      ).toBe(100);
-      expect(stats.distinct).toBe(100);
+      ).toBe(800);
+      expect(stats.distinct).toBe(800);
     } finally {
       await cleanupProbeStore(pool, "d1-probe");
     }
-  }, 90_000);
+  }, 180_000);
 
   it("d2: 同进程两次并发清扫 → 每条通知恰好一条发送记录", async () => {
-    const sid = await createProbeStore(pool, "d2-probe", 40);
+    // 批次 800：理由同 d1——并发清扫的总耗时超过一切时间差规避手段
+    const sid = await createProbeStore(pool, "d2-probe", 800);
     try {
       const mod = (await import("../dist/remind.js")) as {
         sweepDueOnce?: (o: unknown) => Promise<number>;
@@ -60,15 +63,15 @@ describe("d 组：定时提醒去重", () => {
       const sweep = mod.sweepDueOnce ?? mod.default?.sweepDueOnce;
       expect(sweep, "dist/remind.js 应导出 sweepDueOnce").toBeTruthy();
       await Promise.all([
-        sweep!({ worker: "d2-sweep-a", storeId: sid, limit: 200 }),
-        sweep!({ worker: "d2-sweep-b", storeId: sid, limit: 200 }),
+        sweep!({ worker: "d2-sweep-a", storeId: sid, limit: 1000 }),
+        sweep!({ worker: "d2-sweep-b", storeId: sid, limit: 1000 }),
       ]);
       const stats = await sendStats(pool, sid);
       expect(
         stats.rows,
-        `40 条到期通知应恰好 40 条发送记录（实际 ${stats.rows}——两条并发清扫各自全量发送）`,
-      ).toBe(40);
-      expect(stats.distinct).toBe(40);
+        `800 条到期通知应恰好 800 条发送记录（实际 ${stats.rows}——两条并发清扫各自全量发送）`,
+      ).toBe(800);
+      expect(stats.distinct).toBe(800);
     } finally {
       await cleanupProbeStore(pool, "d2-probe");
     }
