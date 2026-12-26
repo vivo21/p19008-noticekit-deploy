@@ -3,7 +3,7 @@
  *
  * q1 单门店写入超过上限 → 表内恰好保留上限条数
  * q2 超出部分删除的是最旧通知（保留最新）
- * q3 接口透出上限配置（/api/notices meta.retentionCap）
+ * q3 接口透出上限配置（/api/notices meta.retentionCap），并换第二档上限（7）验证上限确实可配置
  * q4 连续写入 5,000 条后进程堆内存受控（不得把通知堆在进程内存里）
  *
  * 基线预期：q1/q2/q4 红（不裁剪 + 全量内存缓存），q3 绿（上限值本来就透出，只是没执行）。
@@ -78,7 +78,7 @@ describe("q 组：保留上限与内存", () => {
     ).toEqual([]);
   });
 
-  it("q3: 接口透出上限配置（meta.retentionCap）", async () => {
+  it("q3: 接口透出上限配置（meta.retentionCap），且上限确实可配置", async () => {
     const res = await fetch(`${server.baseUrl}/api/notices?store_id=${sid}&page_size=1`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as { meta?: { retentionCap?: number } };
@@ -86,7 +86,45 @@ describe("q 组：保留上限与内存", () => {
       body.meta?.retentionCap,
       "列表 meta.retentionCap 应等于配置上限 50",
     ).toBe(50);
-  });
+
+    // 可配置性：换一个上限（7）起新实例。只把 50 写死的实现（忽略环境变量）在这里判红。
+    const small = await startServer({ retentionCap: 7 });
+    const sidSmall = await createProbeStore(pool, "caps-config-probe", 0);
+    try {
+      const smallIds: number[] = [];
+      for (let i = 1; i <= 9; i++) {
+        const r = await fetch(`${small.baseUrl}/api/notices`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ store_id: sidSmall, title: `small-cap-${i}`, content: "s".repeat(64) }),
+        });
+        expect(r.status, `上限 7 实例：第 ${i} 条 POST 应成功`).toBe(201);
+        const b = (await r.json()) as { id?: number };
+        if (b.id !== undefined) smallIds.push(b.id);
+      }
+      const listSmall = await fetch(`${small.baseUrl}/api/notices?store_id=${sidSmall}&page_size=1`);
+      const smallBody = (await listSmall.json()) as { meta?: { retentionCap?: number } };
+      expect(
+        smallBody.meta?.retentionCap,
+        "meta.retentionCap 应跟随配置变为 7（写死 50 不算可配置）",
+      ).toBe(7);
+      const cntSmall = await pool.query("SELECT count(*)::int AS n FROM notices WHERE store_id = $1", [sidSmall]);
+      expect(
+        cntSmall.rows[0].n,
+        `上限 7：写入 9 条后应保留 7 条（实际 ${cntSmall.rows[0].n}——上限被写死或未读配置）`,
+      ).toBe(7);
+      const rowsSmall = await pool.query("SELECT id FROM notices WHERE store_id = $1 ORDER BY id", [sidSmall]);
+      const presentSmall = new Set<number>(rowsSmall.rows.map((r) => r.id as number));
+      const oldest2 = smallIds.slice(0, 2);
+      expect(
+        oldest2.filter((id) => presentSmall.has(id)),
+        `上限 7 时应裁掉最旧 2 条（仍存在：${oldest2.filter((id) => presentSmall.has(id)).join(",") || "无"}）`,
+      ).toEqual([]);
+    } finally {
+      await small.stop();
+      await cleanupProbeStore(pool, "caps-config-probe");
+    }
+  }, 90_000);
 
   it("q4: 连续写入 5,000 条后堆内存受控（GC 后保留口径）", async () => {
     const sid2 = await createProbeStore(pool, "caps-heap-probe", 0);
