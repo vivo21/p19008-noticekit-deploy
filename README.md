@@ -24,7 +24,7 @@ npx vitest run --config verifier/vitest.config.ts   # 26 例
 
 | 分支 | 说明 | 判分预期 |
 | --- | --- | --- |
-| `main` | 初始 workspace（含缺陷） | 21 红 / 5 绿 |
+| `main` | 初始 workspace（含缺陷） | 22 红 / 4 绿（绿：s2,s4,d5,h2） |
 | `solution-ref` | 参考解（运行时配置端点 + 反代回退 + ON CONFLICT 抢占 + 上限裁剪 + 优雅排空 + 探库 healthz） | 26/26 |
 | `alt-ref` | 第二正确实现（advisory lock 互斥 + 启动对账 + 应用层回退） | 26/26 |
 | `evade-1/2/3` | 三类典型规避实现（hash 路由绕过 / 随机错峰 / 延迟退出冒充排空） | 各自被对应组拦下 |
@@ -33,11 +33,13 @@ npx vitest run --config verifier/vitest.config.ts   # 26 例
 
 ## 文档
 
-- `TASK.md` — 题面（症状、环境、验收标准、红线）
+- `TASK.md` — 题面（症状、环境、验收标准、红线、与竞标承诺的偏差）
+- `trajectory.md` — 构建轨迹（复现、修复、回归、交叉验证加固四轮）
 - `SOURCES.md` — 来源与授权说明
-- `EVIDENCE.md` — 全矩阵实测台账摘要（六分支红绿集、实测值、复现命令）
+- `EVIDENCE.md` — 全矩阵实测台账摘要（六分支红绿集、实测值、复现命令、加固记录）
 - `SELF-CHECK.md` — 交付自查记录
 - `evidence/ledgers/` — 六分支 vitest 原始输出（去 ANSI 存档）
+- `evidence/probes/` — 交叉验证轮四个变异探针补丁与结果汇总（`summary.json`）
 
 ## 环境要求
 

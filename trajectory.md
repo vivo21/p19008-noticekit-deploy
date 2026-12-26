@@ -72,9 +72,10 @@ worker 直接插入发送记录无互斥、通知只增不删且全量堆进 `me
   d2 同进程并发 1600 行、d3 唯一索引缺失、d4 崩溃重跑重复——恰好红 `{d1,d2,d3,d4}`。
 - **evade-3（300ms 延迟退出冒充排空）**：在参考解上把优雅排空换回 `setTimeout(exit, 300)`，不设 503 守卫，
   声明「已留排空窗口」。h1 在途 2s 慢请求被硬切（状态 0）、h3 排空期新请求仍 200——恰好红 `{h1,h3}`。
-- **清理竞态修复**（`de427c9`）：800 条大批次并发下，分步 DELETE 的清理语句与在途写入撞外键
-  （`violates foreign key`）；子表外键改 `ON DELETE CASCADE`，判分器清理改为单条语句原子删除
-  （`cleanupProbeStore` 先查 id 再三条按依赖顺序 DELETE），之后六分支台账零 FK 噪声。
+- **清理竞态修复**：800 条大批次并发下，分步 DELETE 的清理语句曾与在途写入撞外键
+  （`violates foreign key`）；现在判分器在所有 worker 退出后按依赖顺序清理（发送记录 → 通知 → 门店，三条 DELETE），
+  六分支基础 schema `001_noticekit.sql` 统一为同一哈希（无级联；evade-3 早先带入的一份实验性 `ON DELETE CASCADE`
+  在交叉验证轮已对齐回基线并重跑台账），新一轮六分支台账零 FK 噪声。
 - **换行归一**：`.gitattributes` 强制 `eol=lf`（`42f366a`）；基线/规避台账里各有 1 条 h3 触发被硬切时的
   unhandled ECONNRESET 噪声，不影响任何用例判定，参考解/第二实现无此噪声。
 - 六分支原始台账入 `evidence/ledgers/`，`MANIFEST.sha256` 覆盖 main 全部受控文件，全新空目录 clone 复验一致。
