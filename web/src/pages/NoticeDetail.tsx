@@ -12,19 +12,28 @@ interface Notice {
 }
 
 /**
- * 缺陷：加载失败时不做任何呈现——部署故障（深链 404、配置指错环境）下
- * 用户看到的就是整页空白，既没有错误提示也没有回到列表的入口。
+ * 参考解：加载失败时给出错误提示与返回入口，不再整页空白
+ * （f2 用种子 id=42 的标题断言「深链首屏不白屏」）。
  */
 export function NoticeDetail({ id }: { id: number }) {
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     getJson<Notice>(`/api/notices/${id}`)
       .then(setNotice)
-      .catch(() => setNotice(null));
+      .catch((e) => setError(String(e)));
   }, [id]);
 
-  if (!notice) return null;
+  if (error) {
+    return (
+      <div>
+        <p>通知加载失败：{error}</p>
+        <a href="/notice/list">返回通知列表</a>
+      </div>
+    );
+  }
+  if (!notice) return <p>加载中…</p>;
 
   return (
     <div>

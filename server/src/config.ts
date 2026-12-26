@@ -1,9 +1,9 @@
 /**
- * 运行时配置加载。
+ * 运行时配置加载（参考解）。
  *
- * 基线缺陷：必填变量缺失时不报错，静默回落到开发默认值——
- * 配错环境变量时进程照常监听、页面能开，用户提交查询才随机失败，
- * 上线规范要求的 fail-fast 完全没有生效（对应 TASK.md 症状 2 的服务端一半）。
+ * 修复点（fail-fast）：NOTICEKIT_DB_URL 与 NOTICEKIT_PUBLIC_API_BASE 是必填项，
+ * 缺失时启动即以非零码退出并在 stderr 点名变量——不再静默回落开发默认值
+ * 带病运行（对应 TASK.md 症状 2 的服务端一半）。
  */
 export interface NoticekitConfig {
   dbUrl: string;
@@ -18,14 +18,21 @@ export interface NoticekitConfig {
   testHooks: boolean;
 }
 
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value || !value.trim()) {
+    // fail-fast：缺配置就退出，错误信息点名变量，便于部署时排障
+    process.stderr.write(`[noticekit] missing required env: ${name}\n`);
+    process.exit(1);
+  }
+  return value;
+}
+
 function readConfig(): NoticekitConfig {
   return {
-    dbUrl:
-      process.env.NOTICEKIT_DB_URL ??
-      "postgres://postgres:clawhunt123@127.0.0.1:5433/noticekit",
+    dbUrl: requireEnv("NOTICEKIT_DB_URL"),
+    publicApiBase: requireEnv("NOTICEKIT_PUBLIC_API_BASE"),
     port: Number(process.env.NOTICEKIT_PORT ?? 8144),
-    publicApiBase:
-      process.env.NOTICEKIT_PUBLIC_API_BASE ?? "http://127.0.0.1:8144",
     retentionCap: Number(process.env.NOTICEKIT_RETENTION_CAP ?? 500),
     version: "noticekit@1.0.0",
     testHooks: process.env.NOTICEKIT_TEST_HOOKS === "1",

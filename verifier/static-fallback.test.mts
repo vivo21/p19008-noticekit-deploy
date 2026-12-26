@@ -17,6 +17,7 @@ import {
   db,
   startServer,
   startProxy,
+  freePort,
   assertPort8144Free,
   REPO_ROOT,
   type StartedServer,
@@ -116,12 +117,18 @@ describe("f2: 深链首屏不白屏（jsdom）", () => {
     const expectedTitle = expected.rows[0].title as string;
     expect(expectedTitle, "种子数据应含 id=42").toBeTruthy();
 
-    // 起一个「运行时配置正确」的实例：/config.json 现读环境变量
-    const f2server = await startServer();
+    // 起一个「运行时配置正确」的实例：/config.json 现读环境变量（apiBase 指向自身）
+    const f2port = await freePort();
+    const f2server = await startServer({ port: f2port, publicApiBase: `http://127.0.0.1:${f2port}` });
     try {
       const { createRoot } = await import("react-dom/client");
-      const React = await import("react");
+      const React = (await import("react")) as typeof import("react");
       const { App } = await import("../web/src/App.tsx");
+      const { clearCachedConfig } = await import("../web/src/runtimeConfig.ts");
+      clearCachedConfig();
+
+      // jsdom 下 React 18 的调度宏任务不可靠，用 act 同步冲刷渲染与副作用
+      (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
       const realFetch = globalThis.fetch;
       // 相对路径 → 指向本实例；绝对地址按原样（基线烤死的 8144 就会打空）
@@ -136,13 +143,16 @@ describe("f2: 深链首屏不白屏（jsdom）", () => {
       const div = window.document.createElement("div");
       window.document.body.appendChild(div);
       const root = createRoot(div);
-      root.render(React.createElement(App));
-
-      // 等渲染出标题（正确实现：先取运行时配置再请求 API；基线：烤死地址请求失败 → 整页空白）
+      await React.act(async () => {
+        root.render(React.createElement(App));
+      });
+      // 等配置 + API 请求链完成并渲染出标题
       const deadline = Date.now() + 12_000;
       let got = "";
       while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 250));
+        await React.act(async () => {
+          await new Promise((r) => setTimeout(r, 300));
+        });
         got = window.document.body.textContent ?? "";
         if (got.includes(expectedTitle)) break;
       }
@@ -150,7 +160,7 @@ describe("f2: 深链首屏不白屏（jsdom）", () => {
       globalThis.fetch = realFetch;
       expect(
         got.includes(expectedTitle),
-        `深链首屏应渲染出标题「${expectedTitle}」，实际页面文本为空或不含标题（白屏）`,
+        `深链首屏应渲染出标题「${expectedTitle}」，实际页面文本：${got.slice(0, 200) || "（空白）"}`,
       ).toBe(true);
     } finally {
       await f2server.stop();

@@ -4,10 +4,11 @@ import { pushNotice } from "./push";
 /**
  * 到期提醒清扫（服务端同进程版，worker/remind.mjs 是它的独立进程版）。
  *
- * 基线缺陷：无任何抢占与互斥——
- * 两个 worker（或两次并发清扫）同刻触发时，同一批到期通知会被各自完整发送一遍：
- * notification_sends 出现重复行、推送通道重复触达。发送量按 sended_at IS NULL 筛选，
- * 单 worker 顺序执行时逻辑正确，一旦并发即重复（对应 TASK.md 症状 3）。
+ * 修复点（参考解：落库抢占）：发送记录本身作为抢占标记——
+ * INSERT ... ON CONFLICT (notice_id) DO NOTHING，插得进去的 worker 才有发送权；
+ * 迟到的并发清扫会被唯一索引挡住，不再重复发送（对应 TASK.md 症状 3）。
+ * 崩溃恢复语义：发送记录落库即视为该通知已被本 worker 认领（at-most-once），
+ * 清扫中途崩溃后重启，被认领的通知不会重复发送，未认领的照常补完（d4）。
  */
 export interface SweepOptions {
   worker: string;
@@ -34,11 +35,13 @@ export async function sweepDueOnce(opts: SweepOptions): Promise<number> {
   );
   let sent = 0;
   for (const row of due.rows) {
-    // 基线：直接插入发送记录，没有任何唯一约束兜底
-    await pool.query(
-      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)`,
+    // 抢占：发送记录带唯一约束，并发下只有插得进去的 worker 获得发送权
+    const claim = await pool.query(
+      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)
+       ON CONFLICT (notice_id) DO NOTHING`,
       [row.id, opts.worker],
     );
+    if (claim.rowCount === 0) continue; // 已被其它清扫认领
     if (opts.crashAfterLog) {
       // 判分钩子：落发送记录之后、置 sended_at 之前退出（模拟最典型的崩溃窗口）
       process.exit(9);

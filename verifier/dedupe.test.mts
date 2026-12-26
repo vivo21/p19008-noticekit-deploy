@@ -16,7 +16,13 @@ import {
   cleanupProbeStore,
   sendStats,
   startWorker,
+  DB_URL,
 } from "./harness.mts";
+
+// d2 会在判分进程内 import dist/remind.js——该模块的 config.ts 是 fail-fast 的，
+// 必须先注入必填环境变量再动态 import（顺序关键）。
+process.env.NOTICEKIT_DB_URL = DB_URL;
+process.env.NOTICEKIT_PUBLIC_API_BASE = "http://127.0.0.1:8144";
 
 const pool = db();
 afterAll(async () => {
@@ -73,8 +79,8 @@ describe("d 组：定时提醒去重", () => {
       `SELECT indexdef FROM pg_indexes
         WHERE tablename = 'notification_sends' AND indexdef ILIKE '%UNIQUE%'`,
     );
-    const hasNoticeUnique = idx.rows.some((r) =>
-      /UNIQUE[^]*\(notice_id\)|UNIQUE.*\bnotice_id\b/i.test(r.indexdef as string),
+    const hasNoticeUnique = idx.rows.some(
+      (r) => /unique/i.test(r.indexdef as string) && /notice_id/i.test(r.indexdef as string),
     );
     expect(
       hasNoticeUnique,

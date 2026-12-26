@@ -1,8 +1,10 @@
 /**
- * 独立提醒 worker（多实例部署时每实例各起一个，或按门店分片各起一个）。
+ * 独立提醒 worker（参考解：落库抢占）。
  *
- * 基线缺陷：与其它 worker 无任何互斥与抢占——两个实例同刻清扫会对同一批
- * 到期通知重复写发送记录、重复触达推送通道（对应 TASK.md 症状 3）。
+ * 修复点：发送记录带唯一约束（migrations/002），插入用
+ * INSERT ... ON CONFLICT (notice_id) DO NOTHING——两个实例同刻清扫同一批时，
+ * 只有插得进去的 worker 获得发送权，迟到者跳过，不再重复（对应 TASK.md 症状 3）。
+ * 崩溃恢复语义：记录落库即认领（at-most-once），崩溃后重启不重复已认领项。
  *
  * 环境变量：
  *   NOTICEKIT_DB_URL           连接串（缺省回落本机开发库）
@@ -48,11 +50,13 @@ async function sweepOnce() {
   );
   let sent = 0;
   for (const row of due.rows) {
-    // 基线：直接插入，无抢占
-    await pool.query(
-      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)`,
+    // 抢占：ON CONFLICT DO NOTHING，插不进去说明已被其它 worker 认领
+    const claim = await pool.query(
+      `INSERT INTO notification_sends (notice_id, worker) VALUES ($1, $2)
+       ON CONFLICT (notice_id) DO NOTHING`,
       [row.id, WORKER_ID],
     );
+    if (claim.rowCount === 0) continue;
     if (CRASH_AFTER === "log") {
       // 判分钩子：落发送记录之后、置 sended_at 之前退出（模拟最典型的崩溃窗口）
       process.exit(9);

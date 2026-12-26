@@ -3,33 +3,63 @@ import path from "node:path";
 import { pool } from "./db";
 import { noticesRouter } from "./routes/notices";
 import { config } from "./config";
+import type { DrainTracker } from "./drain";
 
 /**
- * Express 应用装配。
+ * Express 应用装配（参考解）。
  *
- * 基线缺陷 1（无 SPA 回退）：静态资源之外的一切 GET 都落到 Express 默认 404——
- * 深链 /notice/detail/42 直接刷新就是 404（对应 TASK.md 症状 1）。
- * 基线缺陷 2（配置烤进产物）：/config.json 来自 web/dist 里的构建期静态文件，
- * 不是服务端现读环境变量生成的（对应 TASK.md 症状 2 的前端一半）。
- * 基线缺陷 3（健康检查失真）：/api/healthz 只证明端口活着，不探库、无版本号
- * （对应 TASK.md 症状 5 的健康一半）。
+ * 修复点：
+ * 1. 健康检查探库并带版本串：SELECT 1 通过 → 200 {ok,db:"up",version}；
+ *    库不可达 → 503 {ok:false,db:"down"}（对应 TASK.md 症状 5 的健康一半）。
+ * 2. /config.json 由服务端现读环境变量动态生成（对应症状 2 的前端一半），
+ *    构建产物里不再有烤死的配置文件。
+ * 3. 排空守卫：停机开始后新请求一律 503（监听口保持打开，不是拒连）；
+ *    在途请求继续完整处理；在途响应落盘后通知 onSettled，由进程入口关闭监听退出。
  */
 export interface AppOptions {
   /** 停机实现由进程入口注入；判分环境经内部触发器调用同一函数（见 TASK.md §7） */
   onShutdown?: () => void;
+  /** 进程入口注入的「是否正在排空」查询；守卫与在途响应收尾共用 */
+  isStopping?: () => boolean;
+  /** 在途请求计数器（drain.ts），判分 h1/h3 的排空窗口依赖它 */
+  tracker?: DrainTracker;
+  /** 停机开始后最后一个在途请求落盘时回调 */
+  onSettled?: () => void;
 }
 
 export function createApp(options: AppOptions = {}): express.Express {
   const app = express();
   app.use(express.json());
 
-  // 缺陷：健康检查只看端口，数据库挂了照样 200，也不带版本号
-  app.get("/api/healthz", (_req, res) => {
-    res.json({ ok: true });
+  // 排空守卫（必须是链上第一个）：停机开始后新请求 503；
+  // 在途请求已越过本守卫，继续完整处理；响应结束后计数减一，
+  // 若此时已无任何在途请求则通知进程入口收尾。
+  app.use((req, res, next) => {
+    if (options.isStopping?.()) {
+      res.status(503).json({ error: "stopping" });
+      return;
+    }
+    options.tracker?.enter();
+    res.on("finish", () => {
+      options.tracker?.exit();
+      if (options.isStopping?.() && (options.tracker?.isIdle() ?? true)) {
+        options.onSettled?.();
+      }
+    });
+    next();
   });
 
-  // 判分环境内部停机触发器：只在 NOTICEKIT_TEST_HOOKS=1 时开启，
-  // 与 SIGTERM 走同一停机函数；先落响应再触发，保证触发方可确认。
+  // 健康检查：探库 + 版本串
+  app.get("/api/healthz", async (_req, res) => {
+    try {
+      await pool.query("SELECT 1");
+      res.json({ ok: true, db: "up", version: config.version });
+    } catch {
+      res.status(503).json({ ok: false, db: "down", version: config.version });
+    }
+  });
+
+  // 判分环境内部停机触发器：与 SIGTERM 走同一停机函数；先落响应再触发。
   if (config.testHooks && options.onShutdown) {
     app.post("/api/__shutdown", (_req, res) => {
       res.json({ ok: true, stopping: true });
@@ -38,15 +68,35 @@ export function createApp(options: AppOptions = {}): express.Express {
   }
 
   app.use("/api/notices", noticesRouter);
-  // /api 未命中路由一律回 JSON 404（这个行为是正确的，回退修复不得吞掉它）
+  // /api 未命中路由一律回 JSON 404（回退修复不得吞掉它）
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "no such api route" });
   });
 
+  // 运行时配置端点：现读环境变量，改环境不用重新构建。
+  // 注册在静态服务之前，构建产物里也不再带烤死的 config.json。
+  app.get("/config.json", (_req, res) => {
+    res.set("Cache-Control", "no-cache");
+    res.json({
+      apiBase: config.publicApiBase,
+      retentionCap: config.retentionCap,
+      version: config.version,
+    });
+  });
+
   const webDist = path.resolve(__dirname, "..", "web", "dist");
-  // 缺陷：index.html 无 no-cache；hash 资源缺失时静态中间件回 404（这点是好的，
-  // 回退修复不得把 /assets 的缺失也回退成 index.html）；没有 SPA 回退。
-  app.use(express.static(webDist));
+  // 静态资源：hash 资源长缓存；index.html no-cache（发版后不得拿旧页面）。
+  // 注意：这里没有 SPA 回退——回退在反代层做（deploy/nginx.conf + scripts/proxy.mjs），
+  // 应用保持只管 API 与静态资源；/assets 的缺失仍回 404，不回退成 index.html。
+  app.use(
+    express.static(webDist, {
+      setHeaders(res, filePath) {
+        if (filePath.endsWith("index.html")) {
+          res.set("Cache-Control", "no-cache");
+        }
+      },
+    }),
+  );
 
   return app;
 }

@@ -136,14 +136,21 @@ describe("f1: 前端运行时取配置（jsdom）", () => {
   it("f1: API 请求地址来自 /config.json 的 apiBase", async () => {
     await assertPort8144Free();
     const { createRoot } = await import("react-dom/client");
-    const React = await import("react");
+    const React = (await import("react")) as typeof import("react");
     const { NoticeList } = await import("../web/src/pages/NoticeList.tsx");
+    const { clearCachedConfig } = await import("../web/src/runtimeConfig.ts");
+    clearCachedConfig();
+
+    // jsdom 下 React 18 的调度宏任务不可靠，用 act 同步冲刷渲染与副作用
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
     const requested: string[] = [];
+    let configCalls = 0;
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url === "/config.json" || url.endsWith("/config.json")) {
+        configCalls++;
         return new Response(JSON.stringify({ apiBase: FRONTEND_SENTINEL, retentionCap: 500 }), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -153,14 +160,20 @@ describe("f1: 前端运行时取配置（jsdom）", () => {
       return new Response(JSON.stringify({ data: [], meta: { total: 0 } }), { status: 200 });
     }) as typeof fetch;
 
+    const win = (globalThis as unknown as { window: Window }).window;
     try {
-      const div = (globalThis as unknown as { window: Window }).window.document.createElement("div");
-      (globalThis as unknown as { window: Window }).window.document.body.appendChild(div);
+      const div = win.document.createElement("div");
+      win.document.body.appendChild(div);
       const root = createRoot(div);
-      root.render(React.createElement(NoticeList));
-      await new Promise((r) => setTimeout(r, 1500));
+      await React.act(async () => {
+        root.render(React.createElement(NoticeList));
+      });
+      await React.act(async () => {
+        await new Promise((r) => setTimeout(r, 1200));
+      });
       root.unmount();
 
+      expect(configCalls, "前端应先取运行时配置 /config.json").toBeGreaterThan(0);
       expect(requested.length, "列表页应发出至少一次 API 请求").toBeGreaterThan(0);
       expect(
         requested.every((u) => u.startsWith(FRONTEND_SENTINEL)),
