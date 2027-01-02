@@ -1,0 +1,151 @@
+$ npx.cmd vitest run --config verifier/vitest.config.ts --reporter=verbose
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.8 D:/ClawHunt/tmp/p19008-verify-20270102/repo
+
+[global-setup] database noticekit recreated
+applied 001_noticekit.sql
+applied 002_send_claim.sql
+seed done: stores=6 templates=40 notices=2400 due=300 sent=350
+
+> noticekit-web@1.0.0 build
+> vite build
+
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+vite v5.4.11 building for production...
+transforming...
+✓ 35 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                  0.32 kB │ gzip:   0.26 kB
+dist/assets/index-BPnK6hGi.js  332.42 kB │ gzip: 100.83 kB
+✓ built in 1.11s
+[global-setup] web rebuilt with build-time sentinel domain
+ ✓ verifier/runtime-config.test.mts > c 组：运行时配置 > c1: /config.json 现读环境变量 516ms
+ ✓ verifier/runtime-config.test.mts > c 组：运行时配置 > c2: 前端产物不含构建期哨兵域名
+ ✓ verifier/runtime-config.test.mts > c 组：运行时配置 > c3: 改环境变量重启后配置跟随，产物字节不变 749ms
+ ✓ verifier/runtime-config.test.mts > c 组：运行时配置 > c4: 缺任一必填环境变量 → 启动即非零退出并点名该变量 488ms
+stderr | verifier/runtime-config.test.mts > f1: 前端运行时取配置（jsdom） > f1: API 请求地址来自 /config.json 的 apiBase
+Warning: An update to Root inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+
+ ✓ verifier/runtime-config.test.mts > f1: 前端运行时取配置（jsdom） > f1: API 请求地址来自 /config.json 的 apiBase 1294ms
+ ✓ verifier/static-fallback.test.mts > s 组：静态与回退 > s1: 深链 /notice/detail/42 刷新返回 200 与 index.html
+ ✓ verifier/static-fallback.test.mts > s 组：静态与回退 > s2: /api 未命中路由回 JSON 404，不被回退吞掉
+ ✓ verifier/static-fallback.test.mts > s 组：静态与回退 > s3: index.html 带 no-cache 缓存头
+ ✓ verifier/static-fallback.test.mts > s 组：静态与回退 > s4: /assets/ 缺失的 hash 资源回 404，不回退成 index.html
+ ✓ verifier/static-fallback.test.mts > s 组：静态与回退 > s5: 回退语义契约——/api 先于兜底，且回退在反代层或应用层落地
+ ✓ verifier/static-fallback.test.mts > s 组：静态与回退 > s6: 第二条深链 /notice/list 刷新返回 200
+stderr | verifier/static-fallback.test.mts > f2: 深链首屏不白屏（jsdom） > f2: 深链 /notice/detail/42 渲染出该通知标题（运行时配置生效）
+Warning: An update to Root inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+
+ ✓ verifier/static-fallback.test.mts > f2: 深链首屏不白屏（jsdom） > f2: 深链 /notice/detail/42 渲染出该通知标题（运行时配置生效） 809ms
+ × verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h1: 停机后在途慢请求完整返回 948ms
+   → 在途慢请求应完整返回 200（实际 0，连接被硬切）: expected +0 to be 200 // Object.is equality
+stdout | verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h2: 停机后 5 秒内退出
+[h2] SIGTERM 触发到进程退出实测 307ms（上限 5000ms）
+
+ ✓ verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h2: 停机后 5 秒内退出 670ms
+ × verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h3: 排空窗口内新请求 503（healthz / 列表读取 / 新建写入） 615ms
+   → 排空期间新请求应 503（实际 200）: expected 200 to be 503 // Object.is equality
+stdout | verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h4: 数据库不可达时 /api/healthz → 503
+[h4] /api/healthz（库不可达）实测 HTTP 503 body={"ok":false,"db":"down","version":"noticekit@1.0.0"}
+
+ ✓ verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h4: 数据库不可达时 /api/healthz → 503
+stdout | verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h5: 数据库可达时 /api/healthz → 200 且带版本串
+[h5] /api/healthz（库可达）实测 HTTP 200 body={"ok":true,"db":"up","version":"noticekit@1.0.0"}
+
+ ✓ verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h5: 数据库可达时 /api/healthz → 200 且带版本串 357ms
+ ✓ verifier/caps.test.mts > q 组：保留上限与内存 > q1: 写入 60 条后单门店恰好保留上限 50 条
+ ✓ verifier/caps.test.mts > q 组：保留上限与内存 > q2: 被裁掉的是最旧的 10 条，最新的 50 条全在
+ ✓ verifier/caps.test.mts > q 组：保留上限与内存 > q3: 接口透出上限配置（meta.retentionCap），且上限确实可配置
+ ✓ verifier/caps.test.mts > q 组：保留上限与内存 > q4: 连续写入 5,000 条后堆内存受控（GC 后保留口径） 8784ms
+stdout | verifier/dedupe.test.mts > d 组：定时提醒去重 > d1: 两 worker 同刻清扫同一批 → 每条通知恰好一条发送记录
+[d1] workerA swept=406 workerB swept=394 发送记录 rows=800 distinct=800（期望均 800）
+
+ ✓ verifier/dedupe.test.mts > d 组：定时提醒去重 > d1: 两 worker 同刻清扫同一批 → 每条通知恰好一条发送记录 687ms
+ ✓ verifier/dedupe.test.mts > d 组：定时提醒去重 > d2: 同进程两次并发清扫 → 每条通知恰好一条发送记录 500ms
+ ✓ verifier/dedupe.test.mts > d 组：定时提醒去重 > d3: notification_sends.notice_id 存在唯一约束
+ ✓ verifier/dedupe.test.mts > d 组：定时提醒去重 > d4: 崩溃后重启补完批次 → 每条通知恰好一条发送记录
+ ✓ verifier/dedupe.test.mts > d 组：定时提醒去重 > d5: 已发送通知重扫不产生新发送记录
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h1: 停机后在途慢请求完整返回
+AssertionError: 在途慢请求应完整返回 200（实际 0，连接被硬切）: expected +0 to be 200 // Object.is equality
+
+- Expected
++ Received
+
+- 200
++ 0
+
+ ❯ verifier/shutdown.test.mts:58:9
+     56|         slow.status,
+     57|         `在途慢请求应完整返回 200（实际 ${slow.status}${slow.status ==…
+     58|       ).toBe(200);
+       |         ^
+     59|       expect(JSON.parse(slow.text)).toEqual({ ok: true, ms: 2000 });
+     60|     } finally {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  verifier/shutdown.test.mts > h 组：优雅停机与健康检查 > h3: 排空窗口内新请求 503（healthz / 列表读取 / 新建写入）
+AssertionError: 排空期间新请求应 503（实际 200）: expected 200 to be 503 // Object.is equality
+
+- Expected
++ Received
+
+- 503
++ 200
+
+ ❯ verifier/shutdown.test.mts:96:9
+     94|         probe.status,
+     95|         `排空期间新请求应 503（实际 ${probe.status}${probe.status === …
+     96|       ).toBe(503);
+       |         ^
+     97|       // 排空守卫必须对新请求一视同仁：只让 healthz 回 503、业务接口照…
+     98|       const readProbe = await rawRequest(`${s.baseUrl}/api/notices?sto…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯⎯
+Error: read ECONNRESET
+ ❯ TCP.onStreamRead node:internal/stream_base_commons:216:20
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { errno: -4077, code: 'ECONNRESET', syscall: 'read' }
+This error originated in "verifier/shutdown.test.mts" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The latest test that might've caused the error is "h4: 数据库不可达时 /api/healthz → 503". It might mean one of the following:
+- The error was thrown, while Vitest was running this test.
+- If the error occurred after the test had been completed, this was the last documented test before it was thrown.
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+ Test Files  1 failed | 4 passed (5)
+      Tests  2 failed | 24 passed (26)
+     Errors  1 error
+   Start at  16:23:05
+   Duration  24.57s (transform 162ms, setup 0ms, collect 371ms, tests 18.26s, environment 1.05s, prepare 375ms)
+--- exit=1 ---

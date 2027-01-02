@@ -40,6 +40,8 @@ npx vitest run --config verifier/vitest.config.ts   # 26 例
 - `SELF-CHECK.md` — 交付自查记录
 - `evidence/ledgers/` — 六分支 vitest 原始输出（去 ANSI 存档）
 - `evidence/probes/` — 交叉验证轮四个变异探针补丁与结果汇总（`summary.json`）
+- `evidence/verify-2027-01-02.md` — 2027-01-02 独立复验记录（响应订单消息 #7305：文件/行号地图、
+  环境版本、复现步骤、预期 vs 实际、脱敏说明；原始记录 `evidence/ledgers/ledger-verify2027-*.log`）
 
 ## 环境要求
 

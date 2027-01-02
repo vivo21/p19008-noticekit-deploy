@@ -112,3 +112,14 @@ main / evade-1 / evade-3 台账各带 1 条 unhandled `ECONNRESET`（h3 触发�
 q3 增加上限 7 的第二实例（meta=7、写 9 留 7、裁最旧 2 条）；s5 先剥离 `#` 注释行再查配置指令。
 基线红集由 21 红 5 绿变为 22 红 4 绿（q3 转红），evade-2 红 `{d1,d2,d3,d4}`、evade-3 红 `{h1,h3}` 不变；
 新增 `trajectory.md`，`TASK.md` 增 §8 偏差表，`SELF-CHECK.md` 同步。
+
+## 8. 2027-01-02 独立复验（响应订单消息 #7305）
+
+2027-01-02 16:13–16:24（+08:00），应用户订单消息 #7305（要求指出当前版本对应文件/行号并补独立运行验证），
+在全新空目录以**匿名** https clone 全量复跑六分支（环境：Node v22.23.4 / npm 10.9.9 / git 2.56.0.windows.4 /
+PostgreSQL 17.6（127.0.0.1:5433）/ vitest 2.1.8，win32-x64）：结果与 §3 完全一致——
+`main` 22 红 / 4 绿（绿：s2、s4、d5、h2），`solution-ref`（应用 `solution/ops.patch`）与 `alt-ref` 均 26/26，
+`evade-2` 恰红 `{d1,d2,d3,d4}`，`evade-3` 恰红 `{h1,h3}`，`evade-1` 红集与 `main` 相同。
+环境版本、复现步骤、文件/行号地图（含 blob 定位链接）、预期 vs 实际与脱敏说明见 `evidence/verify-2027-01-02.md`；
+原始记录为 `evidence/ledgers/ledger-verify2027-*.log`（6 个，与分支一一对应，已脱敏：用户名目录与口令样式串掩码）。
+本次复验未改动任何代码、判分逻辑与依赖，仅新增证据与文档；`verifier/` 八文件与参考解业务代码零变化。
